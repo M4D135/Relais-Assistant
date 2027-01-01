@@ -10,6 +10,35 @@ Démarrer `relais-assistant --ask`, écrire une ligne, lire une ligne puis atten
 {"v":1,"question":"Quelle date est indiquée ?","sources":[{"app":"Exemple","reference":"Note-7","revision":1,"title":"Prêt","excerpt":"Le prêt se termine le 15 avril.","draft":false}]}
 ```
 
+## IA privée déportée
+
+Chaque nouvelle conversation démarre en mode `local`. Les appels isolés `--ask` et `run` restent locaux. Pour une conversation **sans échange**, sélectionner explicitement le moteur privé depuis la fenêtre ou une session. Un changement de moteur est refusé pendant une tâche de cette conversation. `chats` indique le moteur retenu. `clear` ou l’invalidation d’une source rétablit le mode local de la conversation effacée.
+
+Créer un fichier protégé `moteur.json` à côté du programme. Il contient exactement une entrée dans un tableau au même format que `connexions.json`. Le nom `app` désigne l’adaptateur, `executable` son binaire local de confiance et `sha256` son empreinte. Relais conserve ce choix en mémoire et contrôle le fichier exécutable avant chaque utilisation. Pour une simulation locale, choisir le binaire d’exemple `moteur` et le connecteur `Exemple`.
+
+```json
+{"op":"link","app":"Exemple","catalog":true}
+{"op":"new","apps":["Exemple"]}
+{"op":"engine","mode":"private","confirmed":true}
+{"op":"ask","question":"Un précédent pour une panne d’impression ?","tools":true}
+{"op":"wait"}
+```
+
+Vérifier la commande fictive `tickets.search`, son paramètre et la source, confirmer uniquement l’identifiant affiché avec `approve`, puis saisir `wait`. La réponse synthétique cite le ticket fictif TEST-7. Pour revenir au poste, envoyer `{"op":"engine","mode":"local","confirmed":false}`.
+
+### Adaptateur et moteur
+
+Relais lance l’adaptateur avec le seul argument `--relais-ia-v1`. Une demande sur stdin, une réponse sur stdout, fin du flux et sortie à zéro. Chaque ligne UTF-8 compte au plus 16 384 octets avec LF. Un échec, un surplus de sortie ou un délai de 180 secondes interrompt la génération, sans renvoi à un autre moteur. Exemple de forme d’une demande de réponse et de sa sortie.
+
+```json
+{"v":1,"plan":false,"context":{"question":"Quelle est la prochaine étape ?","sources":[],"historique":[]}}
+{"v":1,"ok":true,"code":0,"value":{"model":"simule","text":"Précisez la demande concernée."}}
+```
+
+Le contexte de 8 192 octets contient la question, les extraits choisis et jusqu’à six échanges complets. Avec `plan: true`, `outils` contient des paires application et commande. Le texte en retour doit être un plan JSON. Seul le client peut l’exécuter après validation. Pour une synthèse, le champ `résultats` peut contenir les observations du plan. Aucun login produit ni rôle d’affichage dans le contexte.
+
+Sur un hôte privé Windows équipé du pack, `relais-assistant --relais-ia-v1` traite une demande puis se termine. Le transport entre postes est extérieur à Relais. L’administrateur doit autoriser et vérifier l’adaptateur, limiter son accès au seul hôte privé prévu, protéger le canal et interdire tout relais cloud ou enregistrement du contenu. L’empreinte vérifie le binaire local, elle ne garantit pas sa politique réseau. Aucun secret en argument, dans le contexte ou dans le fichier de configuration.
+
 ## Ouvrir une conversation depuis une application
 
 L’application vérifie l’exécutable, sa session et les droits de la personne, montre le contenu à transmettre puis lance `relais-assistant --link`. Elle écrit le message suivant sur l’entrée standard et garde le canal ouvert. Ne placer aucune donnée métier dans les arguments.
@@ -67,7 +96,7 @@ Une réponse `ok: false` arrête le plan. Une réponse inattendue, un mauvais id
 
 ### Confidentialité
 
-Le connecteur doit filtrer les extraits, paramètres, descriptions et résultats à la source. Aucune donnée d’authentification, aucun secret ni jeton de session ne doit entrer dans ces messages. Les résultats peuvent être affichés, repris dans un autre appel après accord ou fournis au modèle local pour la synthèse. Relais écarte les champs d’authentification usuels. Ce contrôle ne peut pas identifier un secret arbitraire dans du texte libre. Les questions et les brouillons doivent aussi en être exempts.
+Le connecteur doit filtrer les extraits, paramètres, descriptions et résultats à la source. Aucune donnée d’authentification, aucun secret ni jeton de session ne doit entrer dans ces messages. Les résultats peuvent être affichés, repris dans un autre appel après accord ou fournis au moteur choisi pour la synthèse. Relais écarte les champs d’authentification usuels. Ce contrôle ne peut pas identifier un secret arbitraire dans du texte libre. Les questions et les brouillons doivent aussi en être exempts.
 
 ## Plans
 
@@ -115,6 +144,7 @@ Attendre `state: "review"`, vérifier `app`, `effect`, `call.name` et `call.args
 | `link`, `unlink`, `source` | `app`. Pour `link`, `catalog: true` attend aussi le catalogue. Le raccourci interactif `link APP` active cette attente. Omettre ce champ en JSON pour un produit v1 à extraits seuls. |
 | `catalog` | `app`, puis `offset` facultatif. Continuer avec la valeur de `next` jusqu’à `null`. |
 | `new`, `chats`, `select`, `clear` | Liste `apps` pour la nouvelle conversation, liste des conversations par 25 avec `offset`, sélection par `index` à partir de zéro ou effacement de la conversation courante. |
+| `engine` | `mode` parmi `local` et `private`, booléen `confirmed` obligatoire. Le mode privé exige `true`. |
 | `ask` | `question` et booléen `tools` pour inclure ou exclure la planification. |
 | `call`, `plan` | `app`, `name`, `args` pour un appel, ou `steps` pour un plan. Seules les sources de la conversation sont admises. |
 | `status`, `wait`, `approve`, `cancel` | État immédiat, attente du prochain arrêt, confirmation par `id` ou annulation. Une seule tâche à la fois, plusieurs produits par tâche. |

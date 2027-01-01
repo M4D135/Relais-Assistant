@@ -43,7 +43,8 @@ pub fn serve(app: &str) {
     let commands = if app == "Exemple" {
         json!([
             {"name":"inventory.count","description":"Compter les appareils fictifs","effect":"read","params":{}},
-            {"name":"inventory.summary","description":"Résumer le parc fictif","effect":"read","params":{}}
+            {"name":"inventory.summary","description":"Résumer le parc fictif","effect":"read","params":{}},
+            {"name":"tickets.search","description":"Chercher dans les incidents résolus fictifs","effect":"read","params":{"query":"text"}}
         ])
     } else {
         json!([
@@ -97,6 +98,10 @@ pub fn serve(app: &str) {
                 let value = match call.name.as_str() {
                     "inventory.count" => json!({"count":3}),
                     "inventory.summary" => json!({"total":3,"available":2}),
+                    "tickets.search" if call.args["query"] == "impression" => {
+                        json!([{"reference":"TEST-7","date":"2025-03-04","resolution":"Réinstaller le pilote de test"}])
+                    }
+                    "tickets.search" => json!([]),
                     "workspace.sections" => json!(["Matériel", "Retours"]),
                     "preview" => json!({"quantity":call.args["count"]}),
                     _ => Value::Null,

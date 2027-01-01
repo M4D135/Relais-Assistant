@@ -314,12 +314,12 @@ impl Grid {
                     if selected || response.has_focus() {
                         p.line_segment(
                             [rect.left_top(), rect.left_bottom()],
-                            Stroke::new(3., colors.accent),
+                            Stroke::new(3.0_f32, colors.accent),
                         );
                     }
                     p.line_segment(
                         [rect.left_bottom(), rect.right_bottom()],
-                        Stroke::new(1., colors.line),
+                        Stroke::new(1.0_f32, colors.line),
                     );
                     let mut x = rect.left();
                     for (j, text) in [

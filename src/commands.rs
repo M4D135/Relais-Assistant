@@ -17,6 +17,10 @@ pub enum Request {
         change: crate::desktop::Change,
     },
     Products {},
+    Engine {
+        mode: crate::inference::Mode,
+        confirmed: bool,
+    },
     Link {
         app: String,
         #[serde(default)]
@@ -81,12 +85,13 @@ pub enum Request {
 }
 pub fn help() -> Value {
     json!({
-        "usage":["relais-assistant help","relais-assistant products","relais-assistant catalog APP","relais-assistant call APP NOM [--stdin]","relais-assistant plan","relais-assistant run","relais-assistant session","relais-assistant --ask","relais-assistant --link"],
+        "usage":["relais-assistant help","relais-assistant products","relais-assistant catalog APP","relais-assistant call APP NOM [--stdin]","relais-assistant plan","relais-assistant run","relais-assistant session","relais-assistant --ask","relais-assistant --link","relais-assistant --relais-ia-v1"],
+        "moteur":"Local par défaut. En session, engine accepte local ou private, ce dernier uniquement sur une conversation vierge avec confirmed=true et un adaptateur privé configuré.",
         "entrée":"run et session lisent une requête JSON par ligne sur stdin. run ouvre les produits des commandes catalog, call et plan. Les confirmations nécessitent session.",
         "opérations":[
             "help","products","link app [catalog]","links","source app","catalog app [offset]","unlink app",
             "new apps","chats [offset]","select index","turn index [part]","clear","ask question tools",
-            "desktop","view change","journal [offset]","call app name args","plan steps","status","wait","approve id","cancel","draft app text confirmed","quit"
+            "engine mode confirmed","desktop","view change","journal [offset]","call app name args","plan steps","status","wait","approve id","cancel","draft app text confirmed","quit"
         ],
         "session":[{"op":"link","app":"Exemple","catalog":true},{"op":"new","apps":["Exemple"]},
             {"op":"call","app":"Exemple","name":"inventory.count","args":{}},{"op":"wait"}],
@@ -176,6 +181,10 @@ impl Assistant {
         match request {
             Help {} => return Ok(help()),
             Desktop {} => return Ok(json!(self.desktop)),
+            Engine { mode, confirmed } => {
+                self.engine(mode, confirmed)?;
+                return Ok(json!({"mode":mode}));
+            }
             View { change } => {
                 self.desktop.apply(change, self.chats.len())?;
                 return Ok(json!(self.desktop));
@@ -236,7 +245,7 @@ impl Assistant {
             Chats { offset } => {
                 return Ok(
                     json!({"current":self.desktop.current,"total":self.chats.len(),"chats":self.chats.iter().enumerate().skip(offset).take(25).map(|(i,c)|
-                json!({"index":i,"turns":c.turns.len(),"apps":c.sources.iter().map(|s|&s.app).collect::<Vec<_>>()})
+                json!({"index":i,"turns":c.turns.len(),"engine":c.engine.mode(),"apps":c.sources.iter().map(|s|&s.app).collect::<Vec<_>>()})
             ).collect::<Vec<_>>()}),
                 );
             }

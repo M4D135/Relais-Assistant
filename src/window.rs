@@ -179,7 +179,7 @@ impl Window {
                 |t| t.question.chars().take(28).collect(),
             );
             let group = match chat.sources.as_slice() {
-                [] => "Locales",
+                [] => "Sans liaison",
                 [s] => &s.app,
                 _ => "Communes",
             };
@@ -265,8 +265,8 @@ impl Window {
             if let Some(t) = &self.core.task {
                 ui.spinner();
                 ui.label(match &t.stage {
-                    Stage::Model(_, Some(_)) => "Préparation du plan…",
-                    Stage::Model(_, None) => "Génération locale…",
+                    Stage::Model(_, Some(_), _) => "Préparation du plan…",
+                    Stage::Model(_, None, _) => "Préparation de la réponse…",
                     Stage::Calls(_) => "Commandes en cours…",
                 });
                 cancel = ui.button("Annuler").clicked();
@@ -309,7 +309,7 @@ impl Window {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(colors.muted, "Conversations   /");
             ui.heading(match chat.sources.as_slice() {
-                [] => "Locale",
+                [] => "Sans liaison",
                 [s] => &s.app,
                 _ => "Commune",
             });
@@ -385,6 +385,7 @@ impl Window {
             );
         }
         ui.separator();
+        let mut suggestion = None;
         if chat.turns.is_empty()
             && self
                 .core
@@ -394,7 +395,7 @@ impl Window {
         {
             ui.add_space(12.);
             if chat.sources.is_empty() {
-                ui.heading("Nouvelle conversation");
+                ui.heading("Assistance et gestion de parc");
                 ui.label("Posez une question ou liez une application dans le volet de gauche.");
             } else {
                 ui.strong("Sources de la conversation");
@@ -411,8 +412,20 @@ impl Window {
                 }
                 ui.label("Ouvrez les commandes pour interroger directement une application.");
             }
-            if !cfg!(windows) {
-                ui.small("La génération de texte nécessite le pack Windows. Les commandes et les brouillons restent disponibles.");
+            if chat.input.is_empty() {
+                ui.horizontal_wrapped(|ui|{
+                    for (title,question) in [
+                        ("Suivre ma demande", "Où en est ma demande et quelle est la prochaine étape ?"),
+                        ("Chercher un précédent", "Recherche dans les tickets GLPI accessibles un incident similaire et cite sa résolution avec la référence et la date. Incident décrit ici…"),
+                        ("Vérifier un poste", "Quels éléments de l’inventaire WAPT et d’Active Directory puis-je vérifier pour ce poste ?"),
+                        ("Faire le point", "Résume les demandes en attente, leurs priorités et les blocages à traiter."),
+                    ]{
+                        if ui.button(title).on_hover_text(question).clicked(){suggestion=Some(question)}
+                    }
+                });
+            }
+            if !cfg!(windows) && chat.engine.adapter().is_none() {
+                ui.small("Pour le chat, choisissez une IA privée dans Outils ou utilisez le pack local sous Windows. Les commandes restent disponibles.");
             }
         }
         for (index, turn) in chat.turns.iter().enumerate() {
@@ -446,6 +459,9 @@ impl Window {
             ui.strong("Vous");
             ui.label(&task.question.question);
         }
+        if let Some(text) = suggestion {
+            self.core.chats[self.core.desktop.current].input = text.into()
+        }
     }
 }
 impl eframe::App for Window {
@@ -459,6 +475,7 @@ impl Window {
         self.core.poll();
         if self.core.epoch != self.nav.epoch {
             self.nav.epoch = self.core.epoch;
+            self.nav.engine = None;
             self.nav.grid = Default::default();
             self.nav.tools = false;
             ctx.memory_mut(|m| m.data.clear());
@@ -480,7 +497,8 @@ impl Window {
         {
             self.nav.masked = true
         }
-        let active = self.transfer.is_none() && self.form.is_none() && !review;
+        let active =
+            self.nav.engine.is_none() && self.transfer.is_none() && self.form.is_none() && !review;
         if self.nav.masked {
             self.core.desktop.detached.clear();
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -558,6 +576,31 @@ impl Window {
             });
         }
         self.panels(ctx, active);
+        if let Some((index, engine)) = self.nav.engine.take()
+            && index == self.core.desktop.current
+            && !review
+        {
+            let mut keep = true;
+            let mut accept = false;
+            egui::Window::new("Activer l’IA privée pour cette conversation ?")
+              .collapsible(false).resizable(false).default_width(430.)
+              .anchor(egui::Align2::CENTER_CENTER,[0.,0.]).show(ctx,|ui|{
+                ui.strong(format!("Adaptateur · {}",engine.adapter().unwrap_or_default()));
+                ui.label("À chaque demande, cet adaptateur recevra la question, les extraits choisis et l’historique récent. Avec les commandes, il recevra aussi les outils proposés et leurs résultats.");
+                ui.label("Confirmez uniquement si cette destination privée est autorisée pour ces données. Aucun service cloud.");
+                ui.horizontal(|ui|{
+                    if ui.button("Annuler").clicked(){keep=false}
+                    accept=ui.button("Activer pour cette conversation").clicked()
+                });
+            });
+            if accept {
+                if let Err(e) = self.core.set_engine(engine) {
+                    self.core.notice = e.into()
+                }
+            } else if keep {
+                self.nav.engine = Some((index, engine))
+            }
+        }
         if review
             && let Some(task) = &mut self.core.task
             && let Stage::Calls(exec) = &mut task.stage

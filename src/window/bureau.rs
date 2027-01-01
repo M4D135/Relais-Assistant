@@ -16,6 +16,7 @@ pub(super) struct Navigation {
     placement: bool,
     outside: Option<usize>,
     pub(super) journal: bool,
+    pub(super) engine: Option<(usize, crate::inference::Engine)>,
     pub(super) tools: bool,
     help: bool,
     drag: Option<usize>,
@@ -195,7 +196,7 @@ impl Window {
                                     } else {
                                         colors.bar
                                     })
-                                    .stroke(Stroke::new(1., colors.line))
+                                    .stroke(Stroke::new(1.0_f32, colors.line))
                                     .corner_radius(3)
                                     .sense(Sense::click_and_drag()),
                                 )
@@ -204,7 +205,7 @@ impl Window {
                         if !self.nav.tools && desktop.current == index {
                             ui.painter().line_segment(
                                 [response.rect.left_top(), response.rect.right_top()],
-                                Stroke::new(2., colors.accent),
+                                Stroke::new(2.0_f32, colors.accent),
                             );
                         }
                         if response.clicked() {
@@ -222,7 +223,7 @@ impl Window {
                         {
                             ui.painter().line_segment(
                                 [response.rect.left_top(), response.rect.left_bottom()],
-                                Stroke::new(3., colors.accent),
+                                Stroke::new(3.0_f32, colors.accent),
                             );
                             if release {
                                 action = Some(Move { index: from, to })
@@ -347,7 +348,7 @@ impl Window {
                             ui.spacing_mut().item_spacing.y = 0.;
                             ui.label(RichText::new("RELAIS").strong().size(16.));
                             ui.label(
-                                RichText::new("Assistant local")
+                                RichText::new("Parc et assistance")
                                     .color(colors.muted)
                                     .size(11.),
                             );
@@ -374,7 +375,7 @@ impl Window {
                     if ui.available_width() > 500. {
                         let chat = &self.core.chats[self.core.desktop.current];
                         let title = if chat.sources.is_empty() {
-                            "Conversation locale".into()
+                            "Sans application liée".into()
                         } else {
                             chat.sources
                                 .iter()
@@ -426,7 +427,7 @@ impl Window {
                         }
                         let n = self.core.links.len();
                         let status = match n {
-                            0 => "Mode local".into(),
+                            0 => "Aucune liaison".into(),
                             1 => "1 application liée".into(),
                             _ => format!("{n} applications liées"),
                         };
@@ -465,11 +466,13 @@ impl Window {
                         self.core.chats.len()
                     ));
                     ui.separator();
-                    ui.small(if cfg!(windows) {
-                        "Moteur local · CPU"
-                    } else {
-                        "Console et commandes locales"
-                    });
+                    match self.core.chats[self.core.desktop.current].engine.adapter() {
+                        Some(name) => {
+                            ui.colored_label(colors.accent, format!("IA privée · {name}"))
+                        }
+                        None if cfg!(windows) => ui.small("IA locale · CPU"),
+                        None => ui.small("IA locale · pack Windows requis"),
+                    };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("Masquer").clicked() {
                             self.nav.masked = true
@@ -541,6 +544,32 @@ impl Window {
                         }
                     });
                     ui.menu_button("Outils", |ui| {
+                        if ui.button("IA locale sur ce poste").clicked() {
+                            if let Err(e) = self.core.engine(crate::inference::Mode::Local, false) {
+                                self.core.notice = e.into()
+                            }
+                            ui.close_menu()
+                        }
+                        if ui
+                            .add_enabled(
+                                self.core.chats[index].turns.is_empty() && self.core.task.is_none(),
+                                Button::new("IA privée déportée…"),
+                            )
+                            .on_disabled_hover_text(
+                                "Ouvrez une nouvelle conversation sans tâche en cours.",
+                            )
+                            .clicked()
+                        {
+                            match crate::inference::Engine::private() {
+                                Ok(engine) => self.nav.engine = Some((index, engine)),
+                                Err(e) => {
+                                    self.nav.tools = false;
+                                    self.core.notice = e.into();
+                                }
+                            }
+                            ui.close_menu()
+                        }
+                        ui.separator();
                         if ui.button("Catalogue de la conversation").clicked() {
                             self.nav.tools = true;
                             ui.close_menu()
@@ -593,7 +622,7 @@ impl Window {
                 rect,
                 4.,
                 Stroke::new(
-                    1.,
+                    1.0_f32,
                     if active && layout != Layout::Single {
                         colors.accent
                     } else {
@@ -650,7 +679,7 @@ impl Window {
                 ui.painter().rect_stroke(
                     rect,
                     3.,
-                    Stroke::new(2., colors.accent),
+                    Stroke::new(2.0_f32, colors.accent),
                     StrokeKind::Inside,
                 );
                 if release {

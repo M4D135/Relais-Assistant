@@ -1,6 +1,12 @@
 # Relais Assistant
 
-Relais est un assistant local écrit en Rust. Sa console, son API Rust et sa fenêtre utilisent le même contrôleur pour interroger des applications, enchaîner des commandes typées et vérifier les droits annoncés. Chaque produit conserve la connexion de l’utilisateur, ses règles métier et la validation finale des actes sensibles.
+Relais est un assistant de gestion de parc et de demandes utilisateurs écrit en Rust. L’IA fonctionne sur le poste ou, après accord par conversation, via un adaptateur vers une machine privée autorisée. Aucune IA cloud. Sa console, son API Rust et sa fenêtre utilisent le même contrôleur pour interroger des applications, enchaîner des commandes typées et vérifier les droits annoncés. Chaque produit conserve la connexion de l’utilisateur, ses règles métier et la validation finale des actes sensibles.
+
+## Assistance
+
+La première étape est le chat. Les suggestions préparent une question modifiable, sans l’envoyer. Un utilisateur peut demander le suivi de sa demande, un technicien chercher un précédent dans GLPI, un administrateur croiser un inventaire WAPT avec Active Directory et un responsable examiner les blocages. Les droits effectifs viennent des applications liées. Une fonction n’est disponible que si un connecteur autorisé la fournit.
+
+Le dépôt fournit le protocole et des exemples fictifs, sans accès direct à ces trois produits. La recherche d’un incident utilise une commande de lecture du produit. Le modèle reçoit les résultats autorisés et doit citer les références et les dates disponibles. La mémoire se limite aux échanges de la session. L’apprentissage durable à partir de résolutions validées et le pilotage autonome sont des objectifs ultérieurs. Le journal ne sert pas à entraîner un modèle.
 
 ## Commencer par la console
 
@@ -29,7 +35,7 @@ Depuis la racine du dépôt, lancer `cargo run --locked`. Un produit peut aussi 
 
 1. Lier une ou plusieurs applications puis choisir **Nouvelle conversation**. Les conversations existantes gardent leur sélection.
 2. Déplier une source pour consulter son extrait ou filtrer ses commandes. Elles sont utilisables directement, même sans modèle.
-3. Avec le pack d’IA, poser une question. Désactiver **Utiliser les commandes** pour limiter la réponse aux extraits et à l’historique.
+3. Poser une question avec le pack local ou choisir **Outils → IA privée déportée** dans une conversation vierge. Vérifier la destination et le périmètre avant d’accepter. Désactiver **Utiliser les commandes** pour limiter la réponse aux extraits et à l’historique.
 4. Les lectures sans paramètre peuvent partir directement. Vérifier la destination et les valeurs avant toute autre transmission. Un produit doit encore confirmer les actes sensibles dans sa propre interface.
 5. Consulter les résultats et le **Journal de la session**. Délier une application efface les conversations qui en dépendent.
 
@@ -47,6 +53,8 @@ La colonne gauche regroupe les conversations par source. Le bouton de navigation
 ## Moteur et limites
 
 La génération CPU locale requiert Windows x64 et un pack Relais compatible placé à côté de l’exécutable. Les dossiers `Relais/bin` et `Relais/models` sont contrôlés avant le lancement ponctuel de llama-completion. Les poids et le moteur ne sont pas distribués ici. La console, les plans explicites, la fenêtre et les connecteurs fonctionnent sans ce pack.
+
+Pour déporter l’IA, [configurer un adaptateur privé](API.md#ia-privée-déportée). Le client et le mode de traitement ponctuel sont inclus. Le transport privé entre machines reste à fournir et à contrôler par l’administrateur. Aucun fournisseur externe, accès réseau ou mécanisme de repli automatique n’est intégré. Le simulateur Rust `examples/moteur` teste toute la chaîne en local, sans modèle.
 
 Le transport Windows, le catalogue de modèles et les contrôles du pack sont extraits de [GLPI Pilot, révision 6ba447d3](https://github.com/M4D135/GLPI-Pilot/tree/6ba447d3b2b1f697212241a8216087dbcf7e8880/rust/src). Relais se compile indépendamment de ce projet.
 

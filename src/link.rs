@@ -16,9 +16,12 @@ pub struct Product {
     pub sha256: String,
 }
 pub fn products() -> Result<Vec<Product>> {
+    configured("connexions.json")
+}
+pub(crate) fn configured(name: &str) -> Result<Vec<Product>> {
     let file = std::env::current_exe()
         .map_err(|_| INVALID)?
-        .with_file_name("connexions.json");
+        .with_file_name(name);
     if !file.try_exists().map_err(|_| INVALID)? {
         return Ok(vec![]);
     }
@@ -94,6 +97,12 @@ impl Connection {
         Self::new(None, std::io::stdin(), std::io::stdout())
     }
     pub fn launch(product: &Product) -> Result<Self> {
+        let mut child = Self::spawn(product, "--relais-stdio-v1")?;
+        let input = child.stdout.take().ok_or(INVALID)?;
+        let output = child.stdin.take().ok_or(INVALID)?;
+        Ok(Self::new(Some(child), input, output))
+    }
+    pub(crate) fn spawn(product: &Product, mode: &str) -> Result<Child> {
         let path = &product.executable;
         #[cfg(windows)]
         if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
@@ -138,17 +147,14 @@ impl Connection {
                 command.env(key, v);
             }
         }
-        let mut child = command
+        command
             .current_dir(path.parent().ok_or(INVALID)?)
-            .arg("--relais-stdio-v1")
+            .arg(mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| INVALID)?;
-        let input = child.stdout.take().ok_or(INVALID)?;
-        let output = child.stdin.take().ok_or(INVALID)?;
-        Ok(Self::new(Some(child), input, output))
+            .map_err(|_| INVALID)
     }
     fn new(
         child: Option<Child>,

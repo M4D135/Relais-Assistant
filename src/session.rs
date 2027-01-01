@@ -15,7 +15,8 @@ pub struct Question {
     pub sources: Vec<Source>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Exchange {
     pub question: String,
     pub answer: String,
@@ -83,6 +84,7 @@ pub struct Draft {
 
 #[derive(Default)]
 pub struct Conversation {
+    pub engine: crate::inference::Engine,
     pub sources: Vec<Source>,
     pub turns: Vec<Exchange>,
     pub input: String,

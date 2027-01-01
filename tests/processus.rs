@@ -18,24 +18,31 @@ impl Rig {
     fn new() -> Self {
         let binary = Path::new(env!("CARGO_BIN_EXE_relais-assistant"));
         let target = binary.parent().unwrap();
-        let rig = Self(target.join(format!("test-session-{}", std::process::id())));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let rig = Self(target.join(format!(
+            "test-session-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )));
         fs::create_dir(&rig.0).unwrap();
         fs::copy(binary, rig.binary()).unwrap();
-        let mut products = vec![];
-        for app in ["Exemple", "Atelier"] {
-            let path = target.join("examples").join(format!(
-                "{}{}",
-                app.to_lowercase(),
-                std::env::consts::EXE_SUFFIX
-            ));
-            let exe = fs::read(&path)
-                .expect("Exécuter cargo build --locked --examples avant ce contrôle");
-            products.push(
-                json!({"app":app,"executable":path,"sha256":format!("{:x}",Sha256::digest(exe))}),
-            );
-        }
+        let products = ["Exemple", "Atelier"].map(Self::config);
         fs::write(rig.0.join("connexions.json"), json!(products).to_string()).unwrap();
         rig
+    }
+    fn config(app: &str) -> Value {
+        let target = Path::new(env!("CARGO_BIN_EXE_relais-assistant"))
+            .parent()
+            .unwrap();
+        let path = target.join("examples").join(format!(
+            "{}{}",
+            app.to_lowercase(),
+            std::env::consts::EXE_SUFFIX
+        ));
+        let exe =
+            fs::read(&path).expect("Exécuter cargo build --locked --examples avant ce contrôle");
+        json!({"app":app,"executable":path,"sha256":format!("{:x}",Sha256::digest(exe))})
     }
     fn binary(&self) -> PathBuf {
         self.0
@@ -147,4 +154,94 @@ fn two_products_cli_permissions_and_correlation() {
         rig.run(&["call", "Exemple", "inventory.count"], "", 5)[0]["ok"],
         false
     );
+}
+
+#[test]
+#[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
+fn private_adapter_and_ticket_history() {
+    let rig = Rig::new();
+    let select = r#"{"op":"engine","mode":"private","confirmed":true}"#;
+    let absent = rig.run(&["session"], &format!("{select}\nchats\n"), 0);
+    assert_eq!(absent[0]["ok"], false);
+    assert_eq!(absent[1]["value"]["chats"][0]["engine"], "local");
+    let config = rig.0.join("moteur.json");
+    let mut adapter = Rig::config("Moteur");
+    fs::write(&config, json!([adapter]).to_string()).unwrap();
+    let replies = rig.run(
+        &["session"],
+        concat!(
+            "link Exemple\nnew Exemple\n",
+            r#"{"op":"engine","mode":"cloud","confirmed":true}
+{"op":"engine","mode":"private","confirmed":false}
+{"op":"engine","mode":"private","confirmed":true}
+{"op":"ask","question":"Combien de postes ?","tools":true}
+wait
+{"op":"ask","question":"Un précédent pour une panne d’impression ?","tools":true}
+wait
+approve 3
+wait
+journal
+{"op":"engine","mode":"local","confirmed":false}
+{"op":"engine","mode":"private","confirmed":true}
+chats
+quit
+"#
+        ),
+        0,
+    );
+    assert_eq!(replies.len(), 16);
+    assert_eq!(replies[2]["code"], 2);
+    assert_eq!(replies[3]["code"], 2);
+    assert_eq!(replies[4]["value"]["mode"], "private");
+    assert_eq!(replies[6]["value"]["results"][0]["value"]["count"], 3);
+    assert!(
+        replies[6]["value"]["answer"]
+            .as_str()
+            .unwrap()
+            .contains("3 postes")
+    );
+    assert_eq!(replies[8]["value"]["state"], "review");
+    assert_eq!(replies[8]["value"]["call"]["id"], 3);
+    assert_eq!(replies[8]["value"]["call"]["args"]["query"], "impression");
+    assert!(
+        replies[10]["value"]["answer"]
+            .as_str()
+            .unwrap()
+            .contains("TEST-7")
+    );
+    let journal = &replies[11]["value"]["entries"];
+    assert_eq!(
+        journal
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"]["origin"] == "relais" && e["event"]["status"] == "ok")
+            .count(),
+        2
+    );
+    for term in ["poste", "impression", "TEST-7", "Démo", "simule"] {
+        assert!(!journal.to_string().contains(term))
+    }
+    assert_eq!(replies[12]["value"]["mode"], "local");
+    assert_eq!(replies[13]["ok"], false);
+    assert_eq!(replies[14]["value"]["chats"][0]["engine"], "local");
+    let ask = |question: &str, tools: bool| {
+        let request = json!({"op":"ask","question":question,"tools":tools});
+        let out = rig.run(
+            &["session"],
+            &format!("link Exemple\nnew Exemple\n{select}\n{request}\nwait\njournal\n"),
+            0,
+        );
+        assert_eq!(out[4]["ok"], false);
+        assert!(!out[5].to_string().contains("started"));
+    };
+    ask("Hors catalogue", true);
+    ask("Double réponse", false);
+    ask("Échec final", false);
+    adapter["sha256"] = json!("0".repeat(64));
+    fs::write(config, json!([adapter]).to_string()).unwrap();
+    ask("Combien de postes ?", true);
+    let refused=rig.run(&["--relais-ia-v1"],r#"{"v":1,"plan":false,"context":{"question":"Test","sources":[],"historique":[],"account":"Démo"}}
+"#,2);
+    assert_eq!(refused[0]["ok"], false);
 }

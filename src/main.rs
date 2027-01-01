@@ -94,6 +94,12 @@ fn session_loop(mut core: Assistant) -> io::Result<u8> {
 }
 fn run() -> io::Result<u8> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--relais-ia-v1"] {
+        return reply(
+            session::read(&mut io::stdin().lock()).and_then(relais_assistant::inference::serve),
+            false,
+        );
+    }
     if args == ["--ask"] {
         let result = session::read::<Question>(&mut io::stdin().lock())
             .and_then(|q| q.prompt(&[]))

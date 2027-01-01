@@ -1,5 +1,6 @@
 use crate::{
     actions::{Execution, Offer},
+    inference::{Engine, Mode},
     journal::{Journal, Origin, Status},
     link::{Connection, Link, Product, Update},
     session::*,
@@ -12,7 +13,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 pub(crate) enum Stage {
-    Model(Receiver<Result<String>>, Option<Offer>),
+    Model(
+        Receiver<Result<String>>,
+        Option<Offer>,
+        Option<std::thread::JoinHandle<()>>,
+    ),
     Calls(Execution),
 }
 pub(crate) struct Task {
@@ -26,17 +31,18 @@ pub(crate) struct Task {
     origin: Origin,
 }
 impl Stage {
-    fn generate(body: Vec<u8>, offer: Option<Offer>, flag: Arc<AtomicBool>) -> Self {
+    fn generate(
+        body: Vec<u8>,
+        offer: Option<Offer>,
+        flag: Arc<AtomicBool>,
+        engine: Engine,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
-        let generate = if offer.is_some() {
-            crate::propose
-        } else {
-            crate::answer
-        };
-        std::thread::spawn(move || {
-            let _ = tx.send(generate(body, &flag));
+        let plan = offer.is_some();
+        let worker = std::thread::spawn(move || {
+            let _ = tx.send(engine.generate(body, plan, &flag));
         });
-        Self::Model(rx, offer)
+        Self::Model(rx, offer, Some(worker))
     }
 }
 impl Task {
@@ -48,7 +54,7 @@ impl Task {
         journal: &mut Journal,
     ) -> Result<Option<String>> {
         let body = match &mut self.stage {
-            Stage::Model(rx, offer) => {
+            Stage::Model(rx, offer, _) => {
                 let text = match rx.try_recv() {
                     Ok(v) => v?,
                     Err(TryRecvError::Empty) => return Ok(None),
@@ -79,13 +85,18 @@ impl Task {
                 self.question.with_data(&chat.turns, "résultats", &report)?
             }
         };
-        self.stage = Stage::generate(body, None, self.stop.clone());
+        self.stage = Stage::generate(body, None, self.stop.clone(), chat.engine.clone());
         Ok(None)
     }
 }
 impl Drop for Task {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        if let Stage::Model(_, _, worker) = &mut self.stage
+            && let Some(worker) = worker.take()
+        {
+            let _ = worker.join();
+        }
     }
 }
 pub(crate) struct Waiting {
@@ -291,7 +302,7 @@ impl Assistant {
             Err(e) if task.report.is_some() => format!("Synthèse indisponible. {e}"),
             Err(e) => {
                 self.journal.close(task.group, Status::Error);
-                if let Stage::Model(_, Some(_)) = task.stage {
+                if let Stage::Model(_, Some(_), _) = task.stage {
                     self.serial += 1;
                     self.journal.deny(Origin::Relais, self.serial);
                 }
@@ -332,6 +343,25 @@ impl Assistant {
         }
         self.notice.clear();
     }
+    pub fn engine(&mut self, mode: Mode, confirmed: bool) -> Result<()> {
+        self.set_engine(match mode {
+            Mode::Local => Engine::default(),
+            Mode::Private if confirmed => Engine::private()?,
+            Mode::Private => return Err(INVALID),
+        })
+    }
+    pub(crate) fn set_engine(&mut self, engine: Engine) -> Result<()> {
+        let i = self.desktop.current;
+        if self.task.as_ref().is_some_and(|t| t.thread == i) {
+            return Err(STALE);
+        }
+        let chat = &mut self.chats[i];
+        if engine.adapter().is_some() && !chat.turns.is_empty() {
+            return Err("Choisissez une nouvelle conversation pour activer le moteur privé.");
+        }
+        chat.engine = engine;
+        Ok(())
+    }
     pub(crate) fn ask(&mut self, use_tools: bool) -> Result<()> {
         let chat = &mut self.chats[self.desktop.current];
         if self.task.is_some() || chat.input.trim().is_empty() {
@@ -356,7 +386,7 @@ impl Assistant {
         self.task = Some(Task {
             thread: self.desktop.current,
             question: q,
-            stage: Stage::generate(data, offer, stop.clone()),
+            stage: Stage::generate(data, offer, stop.clone(), chat.engine.clone()),
             stop,
             report: None,
             manual: false,
@@ -535,7 +565,7 @@ mod tests {
             thread: 0,
             question: q,
             stop: Arc::default(),
-            stage: Stage::Model(recv, Some(offered)),
+            stage: Stage::Model(recv, Some(offered), None),
             report: None,
             manual: false,
             group: core.journal.group(),
