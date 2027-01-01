@@ -236,3 +236,70 @@ fn ambiguous_targets_and_secrets_stop_before_dispatch() {
     );
     assert!(wapt.calls.try_recv().is_err());
 }
+
+#[test]
+fn glpi_snapshot_commands_follow_the_exact_authorized_view() {
+    let mut core = Assistant::new(vec![]);
+    let glpi = attach(
+        &mut core,
+        "GLPI-Pilot",
+        json!([
+            {"name":SUMMARY,"effect":"read","params":{},"description":"Date et taille du relevé"},
+            {"name":SECTIONS,"effect":"read","params":{},"description":"Rubriques"},
+            {"name":TICKET,"effect":"read","params":{},"description":"Ticket partagé"}
+        ]),
+    );
+    core.new_chat();
+    for (q, name, value, answer) in [
+        (
+            "Quelle est la date du relevé GLPI Pilot ?",
+            SUMMARY,
+            json!({"readAt":"2026-10-12","rows":18}),
+            "18 lignes",
+        ),
+        (
+            "Quelles sont les rubriques ?",
+            SECTIONS,
+            json!(["inventory", "ticket"]),
+            "inventory, ticket",
+        ),
+        (
+            "Montre le ticket actif",
+            TICKET,
+            json!({"id":11,"title":"Essai","note":"À écarter"}),
+            "n° 11 · Essai",
+        ),
+    ] {
+        ask(&mut core, q).unwrap();
+        core.poll();
+        let call = glpi.called();
+        assert_eq!(call.name, name);
+        assert!(call.args.is_empty());
+        glpi.reply(&call, true, value);
+        let done = core.request(Request::Status {}).unwrap();
+        assert!(done["answer"].as_str().unwrap().contains(answer));
+        assert!(!done.to_string().contains("À écarter"));
+    }
+    assert!(ask(&mut core, "Cherche le ticket #11").is_err());
+    assert!(glpi.calls.try_recv().is_err());
+}
+#[test]
+fn product_specific_limits_are_checked_before_sending() {
+    use crate::link::opening_timeout;
+    assert_eq!(opening_timeout(Some("WAPT")).as_secs(), 300);
+    assert_eq!(opening_timeout(Some("GLPI-Pilot")).as_secs(), 30);
+    assert_eq!(opening_timeout(None).as_secs(), 30);
+    let (mut core, _wapt, glpi) = pair("read", "text");
+    assert!(valid_query(&"é".repeat(55)));
+    let too_long = "é".repeat(56);
+    assert!(ask(&mut core, &format!("Tickets sur « {too_long} »")).is_err());
+    core.call(
+        "glpi-pilot".into(),
+        SEARCH.into(),
+        Args::from([("query".into(), json!(too_long))]),
+    )
+    .unwrap();
+    core.poll();
+    assert!(core.approve(1).is_err());
+    assert!(glpi.calls.try_recv().is_err());
+}

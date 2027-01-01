@@ -55,7 +55,7 @@ Tout changement de profil, d’installation, de droits ou de révision exige la 
 
 Installer son connecteur de confiance puis créer `connexions.json` à côté du programme dans un dossier protégé par le poste. Chaque entrée contient `app`, `executable` (chemin absolu local) et `sha256` (empreinte hexadécimale du fichier vérifiée indépendamment). Le fichier contient un tableau JSON. Il n’est jamais fourni par le modèle. Sous Windows, utiliser `Get-FileHash` sur le binaire contrôlé. Toute mise à jour du connecteur exige une nouvelle vérification.
 
-Le bouton **Lier** vérifie l’empreinte et lance le programme avec le seul argument `--relais-stdio-v1`. Le connecteur émet la même ligne `link` sur sa sortie standard après autorisation. Il dispose de 30 secondes. L’exemple fourni simule cette opération avec des données fictives. Les deux sens d’ouverture utilisent ensuite les mêmes messages.
+Le bouton **Lier** vérifie l’empreinte et lance le programme avec le seul argument `--relais-stdio-v1`. Le connecteur émet la même ligne `link` sur sa sortie standard après autorisation. Relais attend l’ouverture pendant 30 secondes, ou cinq minutes pour WAPT afin de laisser le temps de valider la liaison et de charger le relevé. Le délai ne prolonge jamais les droits accordés par une application. L’exemple fourni simule cette opération avec des données fictives. Les deux sens d’ouverture utilisent ensuite les mêmes messages.
 
 ## Préparer un brouillon
 
@@ -98,6 +98,14 @@ Une réponse `ok: false` arrête le plan. Une réponse inattendue, un mauvais id
 
 Le connecteur doit filtrer les extraits, paramètres, descriptions et résultats à la source. Aucune donnée d’authentification, aucun secret ni jeton de session ne doit entrer dans ces messages. Les résultats peuvent être affichés, repris dans un autre appel après accord ou fournis au moteur choisi pour la synthèse. Relais écarte les champs d’authentification usuels. Ce contrôle ne peut pas identifier un secret arbitraire dans du texte libre. Les questions et les brouillons doivent aussi en être exempts.
 
+### Raccordement des applications Windows
+
+1. Vérifier que la version de GLPI Pilot autorise l’empreinte du binaire graphique de Relais. Le contrôle Windows de ce dépôt fournit l’empreinte dans le journal de compilation et dans `relais-assistant.sha256`. Une nouvelle empreinte doit être reconnue par GLPI Pilot avant tout transfert. Placer le binaire contrôlé dans `Relais-Assistant/relais-assistant.exe` à côté de GLPI Pilot.
+2. Pour une première configuration, lancer `relais-assistant bind-wapt`. Écrire sur l’entrée standard une ligne JSON contenant uniquement `app` (nom exact déclaré par le produit), `executable` (chemin absolu du binaire WAPT qui accepte `--relais-stdio-v1`) et `sha256` (empreinte de confiance vérifiée séparément). La commande contrôle le fichier, crée `connexions.json` avec le profil WAPT et renvoie `configured: true`, `connected: false`. Elle ne lance rien et refuse tout écrasement. Si le fichier existe, conserver les entrées en place et ajouter le profil à la main. Aucun identifiant de connexion dans ce fichier.
+3. Dans GLPI Pilot, ouvrir la session autorisée, choisir le relevé, le ticket actif ou les tickets à rechercher puis valider le partage avec Relais. GLPI Pilot lance lui-même Relais avec `--link`. Seule la sélection validée est consultable. Ne pas enregistrer le programme principal de GLPI Pilot comme connecteur sortant.
+4. Dans cette même fenêtre de Relais, choisir **Lier WAPT**. Valider le partage dans WAPT et ouvrir le relevé avec le compte voulu. Si le profil interdit l’accès, ne pas relancer avec un autre compte automatiquement. Vérifier les deux sessions, sélectionner les deux produits puis choisir **Nouvelle conversation**.
+5. Poser une question en lecture. Un seul ticket partagé donne accès à `ticket.summary`. Une sélection de numéros et de titres donne accès à `tickets.search` si le produit le permet. Les deux autorisations sont distinctes. Les droits restent propres à chaque session et indépendants entre applications. Relais ne vérifie pas que deux comptes appartiennent à la même personne.
+
 ## Recherche dans le chat
 
 La fenêtre et la requête de session `ask` utilisent le même contrôleur. Le mode de recherche concerne les conversations composées de `wapt`, de `glpi-pilot` ou des deux. Le nom logique est reconnu sans distinction de casse. Le nom transmis doit toujours correspondre exactement à celui du connecteur. Deux variantes du même nom ou une source étrangère dans cette conversation font refuser la recherche. Les exemples génériques restent indépendants.
@@ -108,7 +116,9 @@ Si le connecteur WAPT utilise un identifiant technique différent, garder son no
 | --- | --- | --- | --- |
 | WAPT et GLPI Pilot | `inventory.count` | `{}` | Entier positif ou nul, ou champ `count`. |
 | WAPT | `inventory.summary` | `{}` | `total` et, si disponibles, `ok`, `upgrade`, `error`, `other`. |
-| WAPT | `workspace.sections` | `{}` | Liste de noms de rubriques. |
+| GLPI Pilot | `inventory.summary` | `{}` | Lignes du relevé et date de lecture dans `rows` et `readAt`. |
+| GLPI Pilot | `ticket.summary` | `{}` | Numéro et titre du ticket actif approuvé. |
+| WAPT et GLPI Pilot | `workspace.sections` | `{}` | Liste de noms de rubriques. |
 | GLPI Pilot | `tickets.search` | `{"query":"text"}` dans le catalogue | Liste de numéros et titres autorisés. Le chat conserve uniquement `id` et `title`. |
 
 Pour une simulation isolée, compiler les exemples. Dans le fichier local `connexions.json`, associer `wapt` à `simulation-wapt` et `glpi-pilot` à `simulation-glpi-pilot` avec leurs chemins absolus et empreintes vérifiées. Ouvrir `relais-assistant session` et saisir les lignes suivantes.
@@ -123,7 +133,7 @@ wait
 
 Le bilan WAPT ne prend aucun paramètre. Pour GLPI Pilot, vérifier le produit, le compte, `tickets.search` et la valeur de `query` dans la réponse `review`. Seul ce terme est proposé à GLPI Pilot. Saisir `approve` suivi de l’identifiant affiché, puis `wait`, ou saisir `cancel`. Utiliser `journal` pour retrouver les événements du même plan, sans saisie ni résultat. Les simulateurs renvoient quatre postes dont un en erreur et le ticket fictif n° 7. Le test automatisé `chat_reads_only_selected_products_without_a_model` crée sa propre configuration temporaire.
 
-La recherche directe reconnaît des formulations françaises courantes. Pour les tickets, indiquer un numéro ou un sujet unique entre guillemets, limité à 160 unités UTF-16. Une lecture connue exige un catalogue complet, une session valide, l’effet `read` et les paramètres exacts. Si une lecture manque au catalogue, l’autre peut aboutir avec une indication de cette limite. Si aucune n’est disponible, la demande échoue. Un refus à l’exécution interrompt le plan sans publier de résultat partiel. Un changement d’identité, une expiration ou une révocation efface les conversations concernées.
+La recherche directe reconnaît des formulations françaises courantes. Pour les tickets, indiquer un numéro ou un sujet unique entre guillemets, limité à 110 octets UTF-8. Une lecture connue exige un catalogue complet, une session valide, l’effet `read` et les paramètres exacts. Si une lecture manque au catalogue, l’autre peut aboutir avec une indication de cette limite. Si aucune n’est disponible, la demande échoue. Un refus à l’exécution interrompt le plan sans publier de résultat partiel. Un changement d’identité, une expiration ou une révocation efface les conversations concernées.
 
 Si une question libre nécessite le modèle, seules les lectures des produits retenus peuvent être proposées dans ce mode. Une question limitée à un produit dans une conversation commune exclut l’autre extrait et l’historique commun du contexte envoyé au moteur. Les questions directes reconnues sont traitées sans appeler le moteur, même si un adaptateur privé est sélectionné. Avec `tools: false`, aucune commande n’est envoyée aux produits.
 
@@ -145,6 +155,7 @@ Le protocole de console est distinct des messages v1 échangés avec les produit
 
 | Invocation | Comportement |
 | --- | --- |
+| `bind-wapt` | Vérifier le connecteur WAPT fourni sur stdin et créer sa configuration locale sans le lancer. |
 | `help`, `products` | Décrire la console ou lister les noms configurés, sans lancer les produits. |
 | `catalog APP` | Ouvrir le produit indiqué et lire la première page disponible. |
 | `call APP NOM` | Appeler sans paramètre. Avec `--stdin`, lire un objet JSON d’arguments sur stdin. |

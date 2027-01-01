@@ -15,10 +15,80 @@ pub struct Product {
     pub executable: PathBuf,
     pub sha256: String,
 }
+impl Product {
+    fn validate(&self) -> Result<()> {
+        let Self {
+            app,
+            executable,
+            sha256,
+        } = self;
+        if app.is_empty()
+            || app.len() > 40
+            || !app
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            || !executable.is_absolute()
+            || sha256.len() != 64
+            || !sha256.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+}
 // Un seul nom de transport WAPT par installation. Les appels et le journal
 // conservent cet identifiant exact, y compris si le nom affiché diffère.
 pub(crate) static WAPT_APP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+pub(crate) fn opening_timeout(app: Option<&str>) -> Duration {
+    if app.and_then(crate::support::product) == Some(crate::support::Product::Wapt) {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(30)
+    }
+}
+/// Associe un binaire vérifié sans le lancer. La configuration existante reste intacte.
+pub fn bind_wapt(product: Product) -> Result<()> {
+    let Product {
+        app,
+        executable,
+        sha256,
+    } = &product;
+    product.validate()?;
+    if app.eq_ignore_ascii_case("glpi-pilot") {
+        return Err(INVALID);
+    }
+    let _verified = Connection::verified_file(&product)?;
+    let value =
+        serde_json::json!([{"app":app,"profile":"wapt","executable":executable,"sha256":sha256}]);
+    let bytes = serde_json::to_vec_pretty(&value).map_err(|_| INVALID)?;
+    if bytes.len() > 16384 {
+        return Err(INVALID);
+    }
+    let path = std::env::current_exe()
+        .map_err(|_| INVALID)?
+        .with_file_name("connexions.json");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(
+        |_| "Création impossible. Vérifiez le dossier et la présence de connexions.json.",
+    )?;
+    if file
+        .write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .is_err()
+    {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(INVALID);
+    }
+    Ok(())
+}
 pub fn products() -> Result<Vec<Product>> {
     configured("connexions.json")
 }
@@ -74,17 +144,8 @@ pub(crate) fn configured(name: &str) -> Result<Vec<Product>> {
         return Err(INVALID);
     }
     for (i, p) in items.iter().enumerate() {
-        if p.app.is_empty()
-            || p.app.len() > 40
-            || !p
-                .app
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            || items[..i].iter().any(|q| q.app == p.app)
-            || !p.executable.is_absolute()
-            || p.sha256.len() != 64
-            || !p.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-        {
+        p.validate()?;
+        if items[..i].iter().any(|q| q.app == p.app) {
             return Err(INVALID);
         }
     }
@@ -153,7 +214,7 @@ impl Connection {
         let output = child.stdin.take().ok_or(INVALID)?;
         Ok(Self::new(Some(child), input, output))
     }
-    pub(crate) fn spawn(product: &Product, mode: &str) -> Result<Child> {
+    fn verified_file(product: &Product) -> Result<std::fs::File> {
         let path = &product.executable;
         #[cfg(windows)]
         if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
@@ -178,6 +239,11 @@ impl Connection {
         if !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(&product.sha256) {
             return Err("Le connecteur a changé. Vérifiez son origine et son empreinte.");
         }
+        Ok(file)
+    }
+    pub(crate) fn spawn(product: &Product, mode: &str) -> Result<Child> {
+        let _verified = Self::verified_file(product)?;
+        let path = &product.executable;
         let mut command = Command::new(path);
         #[cfg(windows)]
         {
@@ -189,6 +255,10 @@ impl Connection {
             "SystemRoot",
             "USERPROFILE",
             "LOCALAPPDATA",
+            "APPDATA",
+            "WINDIR",
+            "ProgramData",
+            "TMP",
             "TEMP",
             "HOME",
             "TMPDIR",
@@ -277,6 +347,16 @@ impl Link {
         Ok(())
     }
     pub(crate) fn dispatch(&mut self, call: &Call) -> Result<()> {
+        if crate::support::product(&self.source.app) == Some(crate::support::Product::Glpi)
+            && call.name == "tickets.search"
+            && !call
+                .args
+                .get("query")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(crate::support::valid_query)
+        {
+            return Err("Sujet de ticket invalide ou trop long pour GLPI Pilot.");
+        }
         let frame = call.line()?;
         self.catalog
             .reserve(call, self.source.revision, session::now())?;

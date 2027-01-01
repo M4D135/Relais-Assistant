@@ -25,12 +25,20 @@ jobs:
         run: |
           $help = & ./target/debug/relais-assistant.exe help | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $help.value.desktop -ne $true) { throw "Fenêtre absente" }
+      - name: Identifier le binaire pour le contrôle des produits
+        if: runner.os == 'Windows' && github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash target/debug/relais-assistant.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "relais-assistant.exe SHA256 $hash"
+          "$hash  relais-assistant.exe" | Set-Content -Encoding ascii target/debug/relais-assistant.sha256
       - if: runner.os == 'Windows' && github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: validation-windows
           path: |
             target/debug/relais-assistant.exe
+            target/debug/relais-assistant.sha256
             target/debug/examples/exemple.exe
             target/debug/examples/atelier.exe
             target/debug/examples/simulation-glpi-pilot.exe

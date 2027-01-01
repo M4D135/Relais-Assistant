@@ -11,7 +11,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, TryRecvError},
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(crate) enum Stage {
     Model(
@@ -228,7 +228,7 @@ impl Assistant {
             let w = &self.waiting[i];
             let event = w.connection.events.try_recv();
             if matches!(event, Err(TryRecvError::Empty))
-                && w.since.elapsed() < Duration::from_secs(30)
+                && w.since.elapsed() < crate::link::opening_timeout(w.expected.as_deref())
             {
                 continue;
             }

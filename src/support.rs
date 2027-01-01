@@ -40,11 +40,17 @@ pub(crate) struct Lookup {
 
 const CHOOSE: &str = "Ouvrez une conversation avec WAPT ou GLPI Pilot, ou avec les deux.";
 const DENIED: &str = "Aucune lecture demandée n’est disponible pour cette sélection. Vérifiez les liaisons et les droits dans chaque application.";
-const CLARIFY: &str = "Précisez un seul numéro ou sujet de ticket, par exemple « impression ».";
+const CLARIFY: &str =
+    "Précisez un seul numéro ou sujet de ticket de 110 octets maximum, par exemple « impression ».";
 const COUNT: &str = "inventory.count";
 const SUMMARY: &str = "inventory.summary";
 const SECTIONS: &str = "workspace.sections";
 const SEARCH: &str = "tickets.search";
+const TICKET: &str = "ticket.summary";
+
+pub(crate) fn valid_query(text: &str) -> bool {
+    text.len() <= 110 && valid(text, 110) && !text.chars().any(char::is_control)
+}
 
 // Isoler le terme avant de choisir les produits. Un nom cité dans le sujet
 // d’un ticket ne constitue pas une demande de consulter cet autre produit.
@@ -81,7 +87,7 @@ fn subject(text: &str) -> Result<(&str, Option<&str>, &str)> {
         }
     }
     let value = value.trim().trim_end_matches('.').trim();
-    if !valid(value, 160) || value.contains(['\n', '\t', '«', '»', '"', '“', '”']) {
+    if !valid_query(value) || value.contains(['«', '»', '"', '“', '”']) {
         return Err(CLARIFY);
     }
     Ok((&text[..term.start()], Some(value), after))
@@ -151,6 +157,9 @@ pub(crate) fn prepare(q: &mut Question, links: &[Link]) -> Result<Option<Lookup>
     let inventory = has(&[
         "parc",
         "inventaire",
+        "relevé",
+        "releve",
+        "lignes",
         "postes",
         "poste",
         "machines",
@@ -186,6 +195,19 @@ pub(crate) fn prepare(q: &mut Question, links: &[Link]) -> Result<Option<Lookup>
         "maj",
     ]);
     let sections = has(&["sections", "rubriques", "onglets"]);
+    let current = has(&[
+        "actif",
+        "ouvert",
+        "courant",
+        "sélectionné",
+        "lié",
+        "partagé",
+        "sélectionnée",
+        "ouverte",
+        "liée",
+        "courante",
+    ]);
+    let date = has(&["quand", "date", "horodatage"]);
     let mut lookup = Lookup {
         plan: Plan { steps: vec![] },
         notes: vec![],
@@ -221,22 +243,34 @@ pub(crate) fn prepare(q: &mut Question, links: &[Link]) -> Result<Option<Lookup>
         })
     };
     if tickets {
-        let query = term.ok_or(CLARIFY)?;
-        request(Glpi, SEARCH, Args::from([("query".into(), json!(query))]));
+        match term {
+            Some(query) => request(Glpi, SEARCH, Args::from([("query".into(), json!(query))])),
+            None if current || (summary && !inventory) => request(Glpi, TICKET, Args::new()),
+            None => return Err(CLARIFY),
+        }
     }
     if sections {
-        request(Wapt, SECTIONS, Args::new());
+        if want_wapt {
+            request(Wapt, SECTIONS, Args::new())
+        }
+        if want_glpi {
+            request(Glpi, SECTIONS, Args::new())
+        }
     }
     if inventory || (!tickets && !sections && wapt && summary) {
-        if want_wapt && (summary || count || has(&["inventaire"])) {
+        if want_wapt && !date && (summary || count || has(&["inventaire"])) {
             request(
                 Wapt,
                 if summary || !count { SUMMARY } else { COUNT },
                 Args::new(),
             );
         }
-        if want_glpi && count && !tickets {
-            request(Glpi, COUNT, Args::new());
+        if want_glpi && !tickets && (count || date || (summary && (glpi || !want_wapt))) {
+            request(
+                Glpi,
+                if count && !date { COUNT } else { SUMMARY },
+                Args::new(),
+            );
         }
     }
     if !lookup.plan.steps.is_empty() {
@@ -296,11 +330,16 @@ fn ticket_rows(value: &Value) -> Option<Vec<Value>> {
 // Même projection pour la réponse directe et pour une synthèse par le modèle.
 pub(crate) fn project(report: &mut Value) -> Result<()> {
     for row in report.as_array_mut().ok_or(INVALID)? {
-        if row["name"] == SEARCH && row["app"].as_str().and_then(product) == Some(Glpi) {
-            row["value"] = Value::Array(
-                ticket_rows(&row["value"])
-                    .ok_or("Format des tickets non reconnu. Résultat écarté.")?,
-            );
+        if row["app"].as_str().and_then(product) != Some(Glpi) {
+            continue;
+        }
+        let err = "Format des tickets non reconnu. Résultat écarté.";
+        if row["name"] == SEARCH {
+            row["value"] = Value::Array(ticket_rows(&row["value"]).ok_or(err)?);
+        } else if row["name"] == TICKET {
+            row["value"] = ticket_rows(&json!([row["value"]]))
+                .and_then(|mut items| items.pop())
+                .ok_or(err)?;
         }
     }
     Ok(())
@@ -322,6 +361,17 @@ pub(crate) fn answer(report: &Value, notes: &[String]) -> Result<String> {
                     "{n} {}{} dans l’inventaire accessible",
                     if app == "WAPT" { "poste" } else { "ligne" },
                     if n == 1 { "" } else { "s" }
+                )
+            }
+            SUMMARY if row["app"].as_str().and_then(product) == Some(Glpi) => {
+                let rows = value["rows"].as_u64().ok_or(INVALID)?;
+                let date = value["readAt"]
+                    .as_str()
+                    .filter(|s| valid(s, 180) && !s.contains(['\n', '\t']))
+                    .ok_or(INVALID)?;
+                format!(
+                    "Relevé du {date} · {rows} ligne{}",
+                    if rows == 1 { "" } else { "s" }
                 )
             }
             SUMMARY => {
@@ -349,8 +399,12 @@ pub(crate) fn answer(report: &Value, notes: &[String]) -> Result<String> {
                 }
                 fields.join(", ")
             }
-            SEARCH => {
-                let rows = value.as_array().ok_or(INVALID)?;
+            TICKET | SEARCH => {
+                let rows = if name == TICKET {
+                    std::slice::from_ref(value)
+                } else {
+                    value.as_array().ok_or(INVALID)?.as_slice()
+                };
                 if rows.is_empty() {
                     "Aucun ticket trouvé dans la sélection autorisée".into()
                 } else {

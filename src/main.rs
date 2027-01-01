@@ -100,6 +100,12 @@ fn run() -> io::Result<u8> {
             false,
         );
     }
+    if args == ["bind-wapt"] {
+        let result = session::read(&mut io::stdin().lock())
+            .and_then(relais_assistant::link::bind_wapt)
+            .map(|()| json!({"configured":true,"connected":false}));
+        return reply(result, true);
+    }
     if args == ["--ask"] {
         let result = session::read::<Question>(&mut io::stdin().lock())
             .and_then(|q| q.prompt(&[]))

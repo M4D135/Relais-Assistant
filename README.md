@@ -4,13 +4,15 @@ Relais est un assistant de gestion de parc et de demandes utilisateurs écrit en
 
 ## Interroger WAPT et GLPI Pilot
 
-Liez les applications, cochez les sources voulues puis ouvrez **Nouvelle conversation**. Laissez **Utiliser les commandes** activé. Les suggestions du chat sont modifiables avant l’envoi.
+Pour les applications Windows, [ouvrir Relais depuis GLPI Pilot puis lier WAPT](API.md#raccordement-des-applications-windows). Dans Relais, cochez les sources voulues puis ouvrez **Nouvelle conversation**. Laissez **Utiliser les commandes** activé. Les suggestions du chat sont modifiables avant l’envoi.
 
 | Question | Ce que Relais consulte |
 | --- | --- |
 | Combien de postes dans WAPT et GLPI Pilot ? | Les deux compteurs accessibles, présentés séparément. La sélection de GLPI Pilot et le parc WAPT peuvent différer. |
 | Quel est l’état du parc WAPT ? | Le bilan du parc, dont les erreurs et mises à jour signalées. |
 | Quelles sont les rubriques de WAPT ? | Les rubriques accessibles. |
+| Quelle est la date du relevé GLPI Pilot ? | La date et la taille du relevé. |
+| Résume le ticket actif dans GLPI Pilot. | Le numéro et le titre du ticket partagé. |
 | Cherche le ticket GLPI Pilot n° 7. | Les numéros et titres de la sélection approuvée. |
 | Résume le parc WAPT et cherche dans GLPI Pilot les tickets sur « impression ». | Le bilan WAPT et une recherche GLPI Pilot après confirmation du terme. |
 

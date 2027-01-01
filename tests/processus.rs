@@ -434,3 +434,28 @@ quit
     fs::write(&config, json!([glpi]).to_string()).unwrap();
     rig.run(&["products"], "", 2);
 }
+
+#[test]
+#[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
+fn wapt_registration_checks_hash_and_preserves_existing_profile() {
+    let rig = Rig::new();
+    let file = rig.0.join("connexions.json");
+    let original = fs::read(&file).unwrap();
+    let request = Rig::config("Atelier");
+    let input = format!("{request}\n");
+    rig.run(&["bind-wapt"], &input, 5);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    fs::remove_file(&file).unwrap();
+    let mut bad = request;
+    bad["sha256"] = json!("0".repeat(64));
+    rig.run(&["bind-wapt"], &format!("{bad}\n"), 5);
+    assert!(!file.exists());
+    let result = rig.run(&["bind-wapt"], &input, 0);
+    assert_eq!(
+        result[0]["value"],
+        json!({"configured":true,"connected":false})
+    );
+    let catalog = rig.run(&["catalog", "Atelier"], "", 0);
+    assert_eq!(catalog[0]["value"]["commands"].as_array().unwrap().len(), 3);
+    assert!(!result[0].to_string().contains("executable"));
+}

@@ -86,7 +86,7 @@ pub enum Request {
 pub fn help() -> Value {
     json!({
         "desktop":cfg!(feature="desktop"),
-        "usage":["relais-assistant help","relais-assistant products","relais-assistant catalog APP","relais-assistant call APP NOM [--stdin]","relais-assistant plan","relais-assistant run","relais-assistant session","relais-assistant --ask","relais-assistant --link","relais-assistant --relais-ia-v1"],
+        "usage":["relais-assistant help","relais-assistant products","relais-assistant bind-wapt","relais-assistant catalog APP","relais-assistant call APP NOM [--stdin]","relais-assistant plan","relais-assistant run","relais-assistant session","relais-assistant --ask","relais-assistant --link","relais-assistant --relais-ia-v1"],
         "recherche":{"conversation":["wapt","glpi-pilot"],"exemple":{"op":"ask","question":"Résume le parc WAPT et cherche dans GLPI Pilot les tickets sur « impression ».","tools":true},"confirmation":"wait puis vérifier app, compte et paramètres avant approve id ou cancel."},
         "affichage":"desktop et view avec customize, save ou restore pour les préférences locales.",
         "moteur":"Local par défaut. En session, engine accepte local ou private, ce dernier uniquement sur une conversation vierge avec confirmed=true et un adaptateur privé configuré.",
@@ -124,7 +124,7 @@ impl Assistant {
             {
                 return Err(STALE);
             }
-            if start.elapsed() >= Duration::from_secs(30) {
+            if start.elapsed() >= crate::link::opening_timeout(Some(app)) {
                 self.waiting.retain(|w| w.expected.as_deref() != Some(app));
                 if let Some(i) = self.links.iter().position(|l| l.source.app == app) {
                     self.revoke(i)
