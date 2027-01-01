@@ -37,6 +37,7 @@ pub(super) fn palette(dark: bool) -> Palette {
     }
 }
 pub(super) fn configure(ctx: &egui::Context) {
+    ctx.options_mut(|options| options.input_options.max_click_dist = 7.);
     for theme in [Theme::Light, Theme::Dark] {
         let p = palette(theme == Theme::Dark);
         ctx.style_mut_of(theme, |s| {

@@ -132,7 +132,50 @@ fn frame(ui: &mut Ui, area: Rect, i: usize, focus: bool) -> bool {
     detach.clicked()
 }
 
+fn title_id(index: usize) -> egui::Id {
+    egui::Id::new(("relais-panel", index))
+}
+fn split_id(axis: usize) -> egui::Id {
+    egui::Id::new(("relais-split", axis))
+}
 impl Window {
+    pub(super) fn pane_keys(&mut self, ctx: &egui::Context, focused: Option<egui::Id>) -> bool {
+        use egui::{Key::*, Modifiers};
+        let Some(id) = focused else { return false };
+        let key = |mods, k| ctx.input_mut(|input| input.consume_key(mods, k));
+        let mut settings = self.core.desktop.settings;
+        if let Some(slot) = settings.order.iter().position(|&i| title_id(i) == id) {
+            self.nav.overview.focus = settings.order[slot];
+            let to = if key(Modifiers::ALT, ArrowLeft) || key(Modifiers::ALT, ArrowUp) {
+                slot.saturating_sub(1)
+            } else if key(Modifiers::ALT, ArrowRight) || key(Modifiers::ALT, ArrowDown) {
+                (slot + 1).min(2)
+            } else {
+                return true;
+            };
+            settings.order.swap(slot, to);
+        } else if let Some(axis) = (0..2).find(|&n| split_id(n) == id) {
+            let (minus, plus) = [(ArrowLeft, ArrowRight), (ArrowUp, ArrowDown)][axis];
+            let delta = if key(Modifiers::SHIFT, minus) {
+                -5
+            } else if key(Modifiers::SHIFT, plus) {
+                5
+            } else if key(Modifiers::NONE, minus) {
+                -1
+            } else if key(Modifiers::NONE, plus) {
+                1
+            } else if key(Modifiers::NONE, Home) {
+                50 - i16::from(settings.split[axis])
+            } else {
+                return true;
+            };
+            settings.split[axis] = (i16::from(settings.split[axis]) + delta).clamp(30, 70) as u8;
+        } else {
+            return false;
+        }
+        self.set_preferences(settings);
+        true
+    }
     pub(super) fn show_trio(&self, ctx: &egui::Context) -> bool {
         self.core.desktop.settings.overview
             && self.core.desktop.layout == Layout::Single
@@ -219,14 +262,20 @@ impl Window {
                 .with_max_y(area.top() + 32.)
                 .with_max_x(area.right() - 35.);
             let title = ui
-                .interact(
-                    header,
-                    ui.id().with(("moving", slot)),
-                    Sense::click_and_drag(),
-                )
+                .interact(header, title_id(i), Sense::click_and_drag())
                 .on_hover_cursor(egui::CursorIcon::Grab)
-                .on_hover_text("Glisser le titre pour permuter les volets");
+                .on_hover_text(
+                    "Glissez le titre ou utilisez Alt et les flèches pour permuter les volets.",
+                );
+            title.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    ui.is_enabled(),
+                    ["Conversations", "Échange actif", "Commandes"][i],
+                )
+            });
             if title.clicked() {
+                title.request_focus();
                 next = Some(i)
             }
             if let Some((a, b)) = quick
@@ -273,9 +322,20 @@ impl Window {
             ),
         ] {
             let handle = ui
-                .interact(line, ui.id().with(("split", axis)), Sense::click_and_drag())
-                .on_hover_cursor(icon);
-            if handle.hovered() || handle.dragged() {
+                .interact(line, split_id(axis), Sense::click_and_drag())
+                .on_hover_cursor(icon)
+                .on_hover_text("Flèches pour ajuster, Maj pour accélérer, Début ou double clic pour recentrer.");
+            handle.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Slider,
+                    ui.is_enabled(),
+                    ["Largeur du volet gauche", "Hauteur du volet supérieur"][axis],
+                )
+            });
+            if handle.clicked() {
+                handle.request_focus()
+            }
+            if handle.hovered() || handle.dragged() || handle.has_focus() {
                 ui.painter().rect_filled(
                     line.shrink(2.),
                     1.,
@@ -302,7 +362,7 @@ impl Window {
         }
         self.drop_tab(ui, whole);
         if let Some(i) = next {
-            ui.memory_mut(|m| m.stop_text_input());
+            ui.memory_mut(|m| m.request_focus(title_id(i)));
             self.nav.overview.focus = i;
             ui.ctx().request_repaint()
         }
@@ -898,6 +958,52 @@ mod tests {
         );
         assert_eq!(window.core.desktop.settings.order, [1, 2, 0]);
         assert!(window.form.is_none() && window.core.task.is_none());
+        assert!(window.core.journal.entries.is_empty() && rx.try_recv().is_err());
+    }
+    #[test]
+    fn keyboard_moves_the_focused_panel_or_divider_only() {
+        use egui::{Key::*, Modifiers};
+        let (mut core, _tx, rx) = crate::controller::fixture();
+        core.new_chat();
+        let mut window = Window {
+            core,
+            nav: Default::default(),
+            transfer: None,
+            use_tools: true,
+            filter: String::new(),
+            form: None,
+        };
+        let ctx = egui::Context::default();
+        style::configure(&ctx);
+        let mut send = |id, key, modifiers| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1600., 900.))),
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    repeat: false,
+                    physical_key: None,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                ctx.memory_mut(|m| m.request_focus(id));
+                window.render(ctx)
+            });
+            window.core.desktop.settings
+        };
+        let p = send(title_id(1), ArrowLeft, Modifiers::ALT);
+        assert_eq!(p.order, [1, 0, 2]);
+        let p = send(split_id(0), ArrowLeft, Modifiers::NONE);
+        assert_eq!(p.split, [49, 50]);
+        let p = send(split_id(1), ArrowDown, Modifiers::SHIFT);
+        assert_eq!(p.split, [49, 55]);
+        let p = send(split_id(0), Home, Modifiers::NONE);
+        assert_eq!(p.split, [50, 55]);
+        assert_eq!(window.core.desktop.tabs, vec![0, 1]);
+        assert_eq!(window.core.desktop.current, 1);
         assert!(window.core.journal.entries.is_empty() && rx.try_recv().is_err());
     }
 }

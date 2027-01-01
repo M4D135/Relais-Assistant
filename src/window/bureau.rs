@@ -25,6 +25,7 @@ pub(super) struct Navigation {
     pub(super) tools: bool,
     help: bool,
     drag: Option<usize>,
+    tab_focus: Option<egui::Id>,
     position: Option<(usize, egui::Pos2)>,
 }
 fn cell(rect: Rect, [x, y, r, b]: [f32; 4]) -> Rect {
@@ -79,7 +80,7 @@ pub(super) fn quick_drag(ui: &Ui) -> Option<(egui::Pos2, egui::Pos2)> {
         }
         None
     })?;
-    (a.distance(b) >= 8.
+    (a.distance(b) >= 7.
         && ui.clip_rect().contains(a)
         && [a, b]
             .iter()
@@ -301,7 +302,11 @@ impl Window {
                                 action = Some(Customize { settings })
                             }
                         }
+                        if response.has_focus() || response.clicked() {
+                            self.nav.tab_focus = Some(response.id)
+                        }
                         if response.clicked() {
+                            response.request_focus();
                             action = Some(Select { index })
                         }
                         if response.middle_clicked() && !pinned {
@@ -390,7 +395,10 @@ impl Window {
         if key(Modifiers::ALT, Key::R) {
             self.change(Merge {})
         }
-        if !ctx.wants_keyboard_input() {
+        let focused = ctx.memory(|m| m.focused());
+        let tab = focused.is_some() && focused == self.nav.tab_focus;
+        let pane = active && self.show_trio(ctx) && self.pane_keys(ctx, focused);
+        if !pane && (!ctx.wants_keyboard_input() || tab) {
             let tabs = &self.core.desktop.tabs;
             let n = tabs.iter().position(|&i| i == index).unwrap_or_default();
             let last = tabs.len() - 1;
@@ -984,7 +992,8 @@ impl Window {
                 });
             egui::Window::new("Aide · Relais").open(&mut self.nav.help).show(ctx,|ui|{
                 ui.label("Affichage › Personnaliser le bureau · Réglages, colonnes et sauvegarde");
-                ui.label("Glissez un titre pour permuter deux volets. Double clic sur la séparation pour la recentrer.");
+                ui.label("Titre de volet · Alt et flèches pour permuter les volets");
+                ui.label("Séparation · Flèches pour ajuster, Maj pour accélérer, Début ou double clic pour recentrer.");
                 ui.label("Ctrl/Cmd K · Rechercher une conversation ou une application");
                 ui.label("Ctrl/Cmd T · Nouvelle conversation    Ctrl Tab · Onglet suivant");
                 ui.label("Flèches, Début et Fin · Navigation    Alt + flèches · Déplacer");
