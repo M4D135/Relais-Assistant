@@ -75,9 +75,9 @@ La couverture dépend du catalogue et des vérifications de chaque produit. La p
 
 ```bash
 cargo fmt --all --check
+cargo test --locked --no-default-features
 cargo build --locked --bins --examples
 cargo test --locked --workspace --all-targets -- --include-ignored
-cargo test --locked --no-default-features
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 

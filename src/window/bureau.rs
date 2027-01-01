@@ -48,6 +48,45 @@ fn edge(rect: Rect, p: egui::Pos2) -> Option<Layout> {
     }
 }
 
+// Un poste lent peut fournir l’appui, le déplacement et le relâchement dans la même image.
+// Restreindre le rattrapage aux gestes locaux du bureau, hors fenêtres superposées.
+pub(super) fn quick_drag(ui: &Ui) -> Option<(egui::Pos2, egui::Pos2)> {
+    if !ui.is_enabled() {
+        return None;
+    }
+    let (a, b) = ui.input(|input| {
+        let mut start = None;
+        for event in &input.events {
+            match event {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    pos,
+                    ..
+                } => start = Some(*pos),
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    pos,
+                    ..
+                } => return start.map(|a| (a, *pos)),
+                egui::Event::PointerGone
+                | egui::Event::Key {
+                    key: Key::Escape, ..
+                } => return None,
+                _ => {}
+            }
+        }
+        None
+    })?;
+    (a.distance(b) >= 8.
+        && ui.clip_rect().contains(a)
+        && [a, b]
+            .iter()
+            .all(|&p| ui.ctx().layer_id_at(p) == Some(ui.layer_id())))
+    .then_some((a, b))
+}
+
 impl Window {
     pub(super) fn change(&mut self, change: Change) {
         self.nav.placement = false;
@@ -166,6 +205,9 @@ impl Window {
         let desktop = &self.core.desktop;
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let release = ui.input(|i| i.pointer.any_released());
+        let quick = quick_drag(ui);
+        let mut from_tab = None;
+        let mut to_tab = None;
         egui::ScrollArea::horizontal()
             .id_salt("tabs")
             .auto_shrink([false, true])
@@ -181,6 +223,9 @@ impl Window {
                                     .sense(Sense::click_and_drag()),
                             );
                             tab.dnd_set_drag_payload(CatalogTab);
+                            if quick.is_some_and(|(a, _)| tab.interact_rect.contains(a)) {
+                                from_tab = Some(None)
+                            }
                             if tab.clicked() {
                                 self.nav.tools = true
                             }
@@ -229,6 +274,14 @@ impl Window {
                                 [response.rect.left_top(), response.rect.right_top()],
                                 Stroke::new(2.0_f32, colors.accent),
                             );
+                        }
+                        if let Some((a, b)) = quick {
+                            if response.interact_rect.contains(a) {
+                                from_tab = Some(Some(index))
+                            }
+                            if response.interact_rect.contains(b) {
+                                to_tab = Some((to, b.x >= response.rect.center().x))
+                            }
                         }
                         if response.dnd_hover_payload::<CatalogTab>().is_some() {
                             let before = pointer.is_none_or(|p| p.x < response.rect.center().x);
@@ -300,6 +353,18 @@ impl Window {
                     }
                 });
             });
+        if let Some(from) = from_tab {
+            match (from, to_tab) {
+                (Some(index), Some((to, _))) => action = Some(Move { index, to }),
+                (None, Some((to, after))) => {
+                    let mut settings = desktop.settings;
+                    settings.catalog_slot = to + usize::from(after);
+                    action = Some(Customize { settings });
+                }
+                (Some(index), None) => self.nav.drag = Some(index),
+                _ => {}
+            }
+        }
         if add {
             self.nav.tools = false;
             self.core.new_chat()
@@ -1163,7 +1228,21 @@ mod tests {
                 draw(events);
             }
         }
-        assert_eq!(window.core.desktop.tabs, vec![1, 2, 0]);
+        let positions = draw(vec![]);
+        let start = positions["Conversation 1"];
+        let end = positions["Conversation 2"];
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        draw(vec![
+            click(start, true),
+            egui::Event::PointerMoved(end),
+            click(end, false),
+        ]);
+        assert_eq!(window.core.desktop.tabs, vec![0, 1, 2]);
         assert_eq!(window.core.desktop.settings.catalog_slot, 3);
         assert!(window.core.journal.entries.is_empty() && rx.try_recv().is_err());
     }

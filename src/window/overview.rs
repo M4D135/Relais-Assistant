@@ -144,6 +144,8 @@ impl Window {
         let whole = ui.available_rect_before_wrap();
         let mut settings = self.core.desktop.settings;
         let pane = areas(whole, settings.split);
+        let quick = bureau::quick_drag(ui);
+        let mut quick_swap = None;
         let mut next = None;
         for (slot, area) in pane.into_iter().enumerate() {
             let i = settings.order[slot];
@@ -227,9 +229,16 @@ impl Window {
             if title.clicked() {
                 next = Some(i)
             }
+            if let Some((a, b)) = quick
+                && header.contains(a)
+                && let Some(target) = pane.iter().position(|r| r.contains(b))
+            {
+                quick_swap = Some((slot, target));
+            }
             title.dnd_set_drag_payload(Moving(slot));
             let drop = ui.interact(area, ui.id().with(("swap", slot)), Sense::hover());
-            if let Some(from) = drop.dnd_hover_payload::<Moving>()
+            if quick.is_none()
+                && let Some(from) = drop.dnd_hover_payload::<Moving>()
                 && from.0 != slot
             {
                 ui.painter().rect_filled(
@@ -242,6 +251,10 @@ impl Window {
                     next = Some(settings.order[slot])
                 }
             }
+        }
+        if let Some((from, to)) = quick_swap {
+            settings.order.swap(from, to);
+            next = Some(settings.order[to]);
         }
         let [left, upper, _] = pane;
         for (axis, line, icon) in [
@@ -271,8 +284,10 @@ impl Window {
             }
             if handle.double_clicked() {
                 settings.split[axis] = 50
-            } else if handle.dragged()
-                && let Some(p) = handle.interact_pointer_pos()
+            } else if let Some(p) = quick
+                .filter(|(a, _)| line.contains(*a))
+                .map(|(_, b)| b)
+                .or_else(|| handle.interact_pointer_pos().filter(|_| handle.dragged()))
             {
                 let share = if axis == 0 {
                     (p.x - whole.left()) / whole.width()
@@ -857,6 +872,31 @@ mod tests {
         assert_eq!(p.split, [60, 50]);
         let p = drag(egui::pos2(1120., 450.), egui::pos2(1120., 540.));
         assert_eq!(p.split, [60, 60]);
+        // Une seule image pour l’appui, le déplacement et le relâchement.
+        let press = |x, y, pressed| egui::Event::PointerButton {
+            pos: egui::pos2(x, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let events = vec![
+            press(1140., 18., true),
+            egui::Event::PointerMoved(egui::pos2(1120., 670.)),
+            press(1120., 670., false),
+        ];
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| window.overview(ui));
+            },
+        );
+        assert_eq!(window.core.desktop.settings.order, [1, 2, 0]);
         assert!(window.form.is_none() && window.core.task.is_none());
         assert!(window.core.journal.entries.is_empty() && rx.try_recv().is_err());
     }
