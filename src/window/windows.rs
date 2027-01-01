@@ -505,11 +505,9 @@ mod tests {
         assert_eq!(app.core.desktop.current, 0);
         render(&mut app, vec![key(Key::R, Modifiers::ALT)]);
         assert!(app.core.desktop.windows.is_empty());
-        for i in 1..6 {
-            assert_eq!(
-                app.core.chats[i].input.replace("AB", ""),
-                format!("Texte {i}")
-            );
+        assert_eq!(app.core.chats.len(), 6);
+        for (i, chat) in app.core.chats.iter().enumerate().skip(1) {
+            assert_eq!(chat.input.replace("AB", ""), format!("Texte {i}"));
         }
         for _ in 0..30 {
             app.change(Change::Float(Placement::new(Tab::Chat(4))));
