@@ -1,0 +1,297 @@
+//! Connecteurs choisis dans la fenêtre. Un canal privé par processus, aucun port.
+use crate::session::{self, Event, INVALID, Result, Source};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::io::{BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Product {
+    pub app: String,
+    pub executable: PathBuf,
+    pub sha256: String,
+}
+pub fn products() -> Result<Vec<Product>> {
+    let file = std::env::current_exe()
+        .map_err(|_| INVALID)?
+        .with_file_name("connexions.json");
+    if !file.try_exists().map_err(|_| INVALID)? {
+        return Ok(vec![]);
+    }
+    let bytes = std::fs::read(file).map_err(|_| INVALID)?;
+    if bytes.len() > 16384 {
+        return Err(INVALID);
+    }
+    let items: Vec<Product> = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    if items.len() > 8 {
+        return Err(INVALID);
+    }
+    for (i, p) in items.iter().enumerate() {
+        if p.app.is_empty()
+            || p.app.len() > 40
+            || !p
+                .app
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            || items[..i].iter().any(|q| q.app == p.app)
+            || !p.executable.is_absolute()
+            || p.sha256.len() != 64
+            || !p.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(items)
+}
+pub struct Link {
+    pub source: Source,
+    pub pending: Option<u64>,
+    pub connection: Connection,
+}
+pub struct Connection {
+    child: Option<Child>,
+    pub events: Receiver<Event>,
+    pub output: SyncSender<Vec<u8>>,
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+impl Connection {
+    pub fn parent() -> Self {
+        Self::new(None, std::io::stdin(), std::io::stdout())
+    }
+    pub fn launch(product: &Product) -> Result<Self> {
+        let path = &product.executable;
+        #[cfg(windows)]
+        if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+        {
+            return Err(INVALID);
+        }
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1);
+        }
+        let mut file = options.open(path).map_err(|_| INVALID)?;
+        if !file.metadata().is_ok_and(|m| m.is_file())
+            || path.symlink_metadata().map_err(|_| INVALID)?.is_symlink()
+        {
+            return Err(INVALID);
+        }
+        let mut digest = Sha256::new();
+        std::io::copy(&mut file, &mut digest).map_err(|_| INVALID)?;
+        if !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(&product.sha256) {
+            return Err("Le connecteur a changé. Vérifiez son origine et son empreinte.");
+        }
+        let mut command = Command::new(path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command.env_clear();
+        for key in [
+            "SystemRoot",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "TEMP",
+            "HOME",
+            "TMPDIR",
+            "LANG",
+        ] {
+            if let Some(v) = std::env::var_os(key) {
+                command.env(key, v);
+            }
+        }
+        let mut child = command
+            .current_dir(path.parent().ok_or(INVALID)?)
+            .arg("--relais-stdio-v1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| INVALID)?;
+        let input = child.stdout.take().ok_or(INVALID)?;
+        let output = child.stdin.take().ok_or(INVALID)?;
+        Ok(Self::new(Some(child), input, output))
+    }
+    fn new(
+        child: Option<Child>,
+        input: impl Read + Send + 'static,
+        mut writer: impl Write + Send + 'static,
+    ) -> Self {
+        let (sender, events) = mpsc::sync_channel(4);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(input);
+            while let Ok(event) = session::read(&mut reader) {
+                if sender.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        let (output, requests) = mpsc::sync_channel::<Vec<u8>>(1);
+        std::thread::spawn(move || {
+            for bytes in requests {
+                if writer
+                    .write_all(&bytes)
+                    .and_then(|_| writer.write_all(b"\n"))
+                    .and_then(|_| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            events,
+            output,
+        }
+    }
+}
+impl Link {
+    pub fn accept(connection: Connection, source: Source, expected: Option<&str>) -> Result<Self> {
+        source.validate()?;
+        if expected.is_some_and(|app| source.app != app) {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            connection,
+            source,
+            pending: None,
+        })
+    }
+    pub fn prepare(&mut self, chat: &session::Conversation, text: &str, id: u64) -> Result<()> {
+        if self.pending.is_some() {
+            return Err("Un accusé de réception est encore attendu.");
+        }
+        let draft = chat.draft(&self.source, text, id)?;
+        let frame = serde_json::to_vec(&draft).map_err(|_| INVALID)?;
+        if frame.len() >= 16384 {
+            return Err(INVALID);
+        }
+        self.connection
+            .output
+            .try_send(frame)
+            .map_err(|_| INVALID)?;
+        self.pending = Some(id);
+        Ok(())
+    }
+    pub fn receipt(&mut self, event: Event) -> Result<bool> {
+        if let Event::Receipt {
+            v: 1,
+            id,
+            revision,
+            accepted,
+        } = event
+            && self.pending == Some(id)
+            && self.source.revision == revision
+        {
+            self.pending = None;
+            Ok(accepted)
+        } else {
+            Err(INVALID)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn concurrent_connections_route_only_confirmed_text_and_require_distinct_receipts() {
+        let mut chat = session::Conversation::default();
+        let mut links = vec![];
+        let mut outputs = vec![];
+        for name in ["Alpha", "Beta"] {
+            let source = Source {
+                app: name.into(),
+                revision: 2,
+                reference: "ABC".into(),
+                title: "Extrait".into(),
+                excerpt: "secret de la source".into(),
+                draft: true,
+            };
+            let mut input = serde_json::to_vec(&Event::Link {
+                v: 1,
+                source: source.clone(),
+            })
+            .unwrap();
+            input.push(b'\n');
+            let out = Capture::default();
+            let connection = Connection::new(None, std::io::Cursor::new(input), out.clone());
+            assert!(matches!(
+                connection.events.recv().unwrap(),
+                Event::Link { v: 1, .. }
+            ));
+            chat.sources.push(source.clone());
+            links.push(Link::accept(connection, source, Some(name)).unwrap());
+            outputs.push(out);
+        }
+        for (i, link) in links.iter_mut().enumerate() {
+            link.prepare(&chat, &format!("seulement {i}"), i as u64 + 1)
+                .unwrap();
+            assert!(link.prepare(&chat, "doublon", 3).is_err());
+        }
+        for (i, link) in links.iter_mut().enumerate() {
+            assert!(
+                link.receipt(Event::Receipt {
+                    v: 1,
+                    id: 12,
+                    revision: 2,
+                    accepted: true
+                })
+                .is_err()
+            );
+            assert_eq!(
+                link.receipt(Event::Receipt {
+                    v: 1,
+                    id: i as u64 + 1,
+                    revision: 2,
+                    accepted: i == 0
+                }),
+                Ok(i == 0)
+            );
+            assert!(
+                link.receipt(Event::Receipt {
+                    v: 1,
+                    id: i as u64 + 1,
+                    revision: 2,
+                    accepted: true
+                })
+                .is_err()
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !outputs[i].0.lock().unwrap().ends_with(b"\n") {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now()
+            }
+            let msg: serde_json::Value =
+                serde_json::from_slice(&outputs[i].0.lock().unwrap()).unwrap();
+            assert_eq!(msg["text"], format!("seulement {i}"));
+            assert!(!msg.to_string().contains("secret"));
+        }
+    }
+}

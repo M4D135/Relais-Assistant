@@ -1,0 +1,23 @@
+[package]
+name = "relais-assistant"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+eframe = {optional=true, version = "0.31.1", default-features = false, features = ["glow","default_fonts","x11","wayland"]}
+
+regex = "1"
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61", features=["Win32_Foundation","Win32_System_IO","Win32_Storage_FileSystem","Win32_Security","Win32_System_Pipes","Win32_System_SystemInformation"]}
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe"]
+
+[profile.dev]
+debug = 0

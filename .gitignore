@@ -1,0 +1,8 @@
+/target
+/Relais
+*.gguf
+*.exe
+*.pdb
+.DS_Store
+
+/connexions.json
