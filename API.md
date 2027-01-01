@@ -38,3 +38,96 @@ Relais envoie au seul destinataire confirmé un texte relu, sa référence, sa r
 ```
 
 La première ligne vient de Relais, la seconde du produit. Une réponse manquante reste incertaine. Aucune retransmission automatique. Une réponse de mauvaise révision, un identifiant incorrect ou la fin du canal invalident la liaison.
+
+## Session produit et catalogue
+
+La liaison v1 historique reste valable seule pour les extraits et brouillons. Un produit qui expose des commandes envoie ensuite un seul message `login` puis une ou plusieurs pages `catalog` sur le même canal. Il authentifie l’utilisateur dans sa propre interface. Le nom d’affichage et le rôle sont destinés à l’interface de Relais. Ils ne sont jamais inclus dans la demande au modèle.
+
+```json
+{"op":"login","v":1,"revision":1,"account":"Démo","role":"Lecture","expires":2000000000}
+{"op":"catalog","v":1,"revision":1,"page":0,"last":false,"commands":[{"name":"inventory.count","description":"Compter les appareils fictifs","effect":"read","params":{}}]}
+{"op":"catalog","v":1,"revision":1,"page":1,"last":true,"commands":[{"name":"inventory.summary","description":"Résumer le parc fictif","effect":"read","params":{}}]}
+```
+
+- `expires` est une échéance Unix en secondes. Toutes les révisions doivent correspondre à la source. Un second login, un changement de droits ou de révision, l’expiration, une page invalide ou la fermeture du canal invalident la liaison et ses conversations. Le produit doit signaler toute perte d’autorisation par `revoke` ou fermer son canal.
+- Les pages sont consécutives à partir de zéro, sans doublons de noms. Les commandes deviennent accessibles uniquement après `last: true`. Une page intermédiaire doit contenir au moins une commande. Maximum de 100 000 commandes par produit. Le délai entre pages est de 30 secondes.
+- Les noms de commande, paramètres et étapes ont de 1 à 100 caractères ASCII parmi les lettres, chiffres, points, tirets et soulignements. La description est limitée à 240 unités UTF-16. Les 32 paramètres possibles sont tous obligatoires. Les types sont `text` (1 à 4 000 unités UTF-16, contenu non blanc), `integer` (entier signé ou non signé sur 64 bits) ou `boolean`.
+- Les effets sont `read`, `navigate`, `draft`, `write` et `unavailable`. Le dernier signale une commande inaccessible. Seules les lectures sans paramètre passent sans confirmation dans Relais. Les autres appels présentent les valeurs résolues avant transmission, y compris les résultats d’un autre produit. Le produit vérifie lui-même les droits en vigueur avant chaque opération et recueille la confirmation de tout acte sensible.
+
+Relais envoie un appel et le produit répond avec le même identifiant et la même révision.
+
+```json
+{"op":"call","v":1,"id":1,"revision":1,"name":"inventory.count","args":{}}
+{"op":"result","v":1,"id":1,"revision":1,"ok":true,"value":{"count":3}}
+```
+
+Un appel en vol par liaison, avec un identifiant positif croissant attribué par Relais. Le produit réserve l’identifiant avant d’agir, y compris si l’opération échoue. Le crate `relais-api` fournit `read`, `Catalog::receive`, `Catalog::reserve` et les types du protocole. `missing` compare un inventaire de l’interface au catalogue accessible. Cette comparaison ne prouve pas l’équivalence des comportements.
+
+Une réponse `ok: false` arrête le plan. Une réponse inattendue, un mauvais identifiant ou un délai de 180 secondes sans réponse invalident la liaison. Aucune relance implicite. L’annulation arrête les futures étapes et ignore les réponses tardives. Vérifier dans le produit les effets des appels déjà partis.
+
+### Confidentialité
+
+Le connecteur doit filtrer les extraits, paramètres, descriptions et résultats à la source. Aucune donnée d’authentification, aucun secret ni jeton de session ne doit entrer dans ces messages. Les résultats peuvent être affichés, repris dans un autre appel après accord ou fournis au modèle local pour la synthèse. Relais écarte les champs d’authentification usuels. Ce contrôle ne peut pas identifier un secret arbitraire dans du texte libre. Les questions et les brouillons doivent aussi en être exempts.
+
+## Plans
+
+Le premier exemple du README illustre deux lectures indépendantes. Voici un transfert typé entre les deux connecteurs fictifs.
+
+```json
+{"steps":[{"id":"a","app":"Exemple","name":"inventory.count","args":{}},{"id":"b","app":"Atelier","name":"preview","args":{"count":{"from":"a","pointer":"/count"}},"after":["a"]}]}
+```
+
+Les 1 à 32 étapes ont des identifiants uniques. `after` et `from` ne peuvent désigner que des étapes antérieures. Le pointeur JSON vide désigne le résultat entier. Utiliser `~1` pour une barre oblique et `~0` pour un tilde. Le graphe, les catalogues et les paramètres littéraux sont validés avant le premier appel. Les références sont vérifiées à la résolution, sans conversion de type. Les applications indépendantes avancent en parallèle. Chaque application respecte l’ordre de ses étapes. Une erreur arrête les étapes restantes.
+
+Le moteur peut proposer un plan à partir des outils de la conversation. Une proposition vide demande une réponse sans appel. Seuls les outils présentés au modèle sont recevables. Relais classe les commandes par mot-clé, alterne les produits et conserve au plus 64 candidats par produit dans la limite de 8 192 octets. L’accès direct au catalogue reste disponible. La synthèse reçoit les résultats comme données. Si elle échoue ou dépasse le contexte, les résultats restent consultables. Aucun texte généré n’est interprété comme une commande système.
+
+## Console et API Rust
+
+Le protocole de console est distinct des messages v1 échangés avec les produits. L’API Rust expose `commands::Request`, `controller::Assistant::request` et `Assistant::poll`. Le registre de chaque produit, les validations et l’exécution sont communs avec la fenêtre. Une intégration Rust continue à appeler `poll` pendant les périodes d’inactivité.
+
+| Invocation | Comportement |
+| --- | --- |
+| `help`, `products` | Décrire la console ou lister les noms configurés, sans lancer les produits. |
+| `catalog APP` | Ouvrir le produit indiqué et lire la première page disponible. |
+| `call APP NOM` | Appeler sans paramètre. Avec `--stdin`, lire un objet JSON d’arguments sur stdin. |
+| `plan` | Lire sur stdin un plan comme ci-dessus. |
+| `run` | Lire sur stdin une requête JSON unique parmi `help`, `products`, `catalog`, `call`, `plan` et `ask`. Les produits explicitement nommés sont ouverts pour les commandes et plans. |
+| `session` ou `--session` | Conserver les liaisons et conversations en mémoire, une requête par ligne, jusqu’à `quit` ou la fin de stdin. |
+
+La console renvoie une ligne JSON avec `v: 1`, `ok`, `code` et `value` ou `error`. Les diagnostics génériques vont sur stderr. En mode ponctuel, le code de sortie vaut 0 pour un succès, 2 pour une requête invalide, 3 pour un contexte périmé, 4 si une confirmation en session est nécessaire, 5 pour un autre échec et 64 pour un usage CLI inconnu. Une session répond avec le code de chaque requête et sort normalement à zéro. Une ligne tronquée ou trop grande termine la session. Les modes historiques `--ask` et `--link` conservent leurs formats.
+
+### Session interactive
+
+Les commandes simples du README se saisissent directement au clavier. Le format JSON donne accès à toutes les opérations. Utiliser une ligne par requête et attendre la réponse avant de confirmer. Exemple fictif avec un appel paramétré.
+
+```json
+{"op":"link","app":"Atelier","catalog":true}
+{"op":"new","apps":["Atelier"]}
+{"op":"call","app":"Atelier","name":"preview","args":{"count":3}}
+{"op":"wait"}
+```
+
+Attendre `state: "review"`, vérifier `app`, `effect`, `call.name` et `call.args`, puis saisir `approve 1` uniquement si `call.id` vaut 1. Utiliser `cancel` pour refuser. Un nouvel appel de `wait` fournit le prochain résultat ou la prochaine demande de confirmation.
+
+| Opération JSON | Champs et usage |
+| --- | --- |
+| `help`, `products`, `links` | Aide, produits configurés et sessions ouvertes. |
+| `link`, `unlink`, `source` | `app`. Pour `link`, `catalog: true` attend aussi le catalogue. Le raccourci interactif `link APP` active cette attente. Omettre ce champ en JSON pour un produit v1 à extraits seuls. |
+| `catalog` | `app`, puis `offset` facultatif. Continuer avec la valeur de `next` jusqu’à `null`. |
+| `new`, `chats`, `select`, `clear` | Liste `apps` pour la nouvelle conversation, liste des conversations par 25 avec `offset`, sélection par `index` à partir de zéro ou effacement de la conversation courante. |
+| `ask` | `question` et booléen `tools` pour inclure ou exclure la planification. |
+| `call`, `plan` | `app`, `name`, `args` pour un appel, ou `steps` pour un plan. Seules les sources de la conversation sont admises. |
+| `status`, `wait`, `approve`, `cancel` | État immédiat, attente du prochain arrêt, confirmation par `id` ou annulation. Une seule tâche à la fois, plusieurs produits par tâche. |
+| `turn` | `index` d’échange à partir de zéro. Pour une réponse découpée, concaténer les `chunk` des `part` successives à partir de zéro jusqu’à `last: true` puis lire le JSON. Utiliser une session pour conserver les résultats longs. |
+| `draft` | `app`, `text` et `confirmed: true` après relecture explicite par l’utilisateur. Attendre l’accusé du produit. |
+| `journal`, `quit` | Journal par 32 entrées avec `offset` facultatif ou fermeture de la session. |
+
+### Journal de la session
+
+Le journal local retient les 512 dernières entrées en mémoire. Chaque entrée associe un numéro local de plan à un événement. La corrélation produit s’effectue par `(app, revision, id)` dans une même liaison. Le numéro de plan ne modifie pas la trame v1.
+
+```json
+{"plan":1,"event":{"ts":1900000000,"app":"Exemple","revision":1,"id":1,"name":"inventory.count","origin":"cli","status":"ok"}}
+```
+
+`ts` est en secondes Unix. L’origine vaut `cli`, `gui`, `relais` ou `api`. Les états possibles sont `started`, `ok`, `denied`, `error` et `cancelled`. Une tentative en attente de confirmation est marquée `started`. Un refus de nom inconnu utilise `unknown`. Le journal exclut saisies, arguments, identités, sorties et résultats.

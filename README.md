@@ -1,28 +1,56 @@
 # Relais Assistant
 
-Relais est une application de bureau pour interroger plusieurs sources dans la même conversation. Chaque produit décide des informations qu’il fournit. Les applications liées peuvent recevoir un brouillon après relecture. Le modèle ne dispose ni du canal de commande ni d’un moyen d’envoyer la réponse de lui-même.
+Relais est un assistant local écrit en Rust. Sa console, son API Rust et sa fenêtre utilisent le même contrôleur pour interroger des applications, enchaîner des commandes typées et vérifier les droits annoncés. Chaque produit conserve la connexion de l’utilisateur, ses règles métier et la validation finale des actes sensibles.
 
-## Essayer la fenêtre
+## Commencer par la console
 
-Avec Rust, exécuter `cargo run --locked`. L’exécutable s’ouvre seul. Pour le lancer depuis un produit, utiliser `--link` et le [protocole local](API.md). Les conversations restent en mémoire. Fermer la fenêtre les efface.
+```bash
+cargo build --locked --bins --examples
+cd target/debug
+./relais-assistant help
+./relais-assistant products
+```
 
-1. Lier une application puis déplier sa fiche pour vérifier l’extrait reçu.
-2. Cocher une ou plusieurs applications et choisir **Nouvelle conversation**. Les conversations déjà ouvertes conservent leurs propres sélections.
-3. Poser une question. Les numéros entre crochets renvoient aux extraits consultables. Vérifier les réponses et leurs références.
-4. Si le produit le permet, préparer un brouillon, relire le texte et confirmer sa destination. Une acceptation indique que le connecteur a reçu le brouillon. La publication éventuelle se décide dans le produit.
-5. Délier une source efface les conversations qui en dépendent, y compris les réponses dérivées.
+La commande `products` renvoie un tableau vide en l’absence de configuration. Pour essayer les deux produits fictifs, déclarer les exécutables `examples/exemple` et `examples/atelier` sous les noms `Exemple` et `Atelier` dans le fichier local [connexions.json décrit ici](API.md#ajouter-une-autre-application-dans-relais). Sous Windows, inclure le suffixe `.exe`. Les exemples ne publient rien. La suite de tests les configure dans un dossier temporaire isolé.
 
-## Moteur
+```bash
+./relais-assistant catalog Exemple
+./relais-assistant call Exemple inventory.count
+printf '%s\n' 'link Exemple' 'link Atelier' 'new Exemple Atelier' \
+  '{"op":"plan","steps":[{"id":"a","app":"Exemple","name":"inventory.count","args":{}},{"id":"b","app":"Atelier","name":"workspace.sections","args":{}}]}' \
+  'wait' 'journal' 'quit' | ./relais-assistant session
+```
 
-La génération CPU locale requiert Windows x64 et un pack Relais compatible placé à côté de l’exécutable. Les dossiers `Relais/bin` et `Relais/models` sont contrôlés avant le lancement ponctuel de llama-completion. Aucun poids, exécutable de modèle, compte, secret ou fichier de travail n’est distribué par ce dépôt. Sans pack, la fenêtre reste utilisable pour consulter les extraits et préparer un brouillon manuel.
+Une requête par ligne. Les réponses JSON vont sur stdout, les diagnostics sur stderr. Les questions, les paramètres et les plans passent par stdin. Utiliser `session` sans pipe pour travailler en mode interactif. Les [commandes et codes de sortie](API.md#console-et-api-rust) décrivent aussi les confirmations, les résultats volumineux et le journal.
 
-Le transport Windows, le catalogue et les contrôles du pack sont extraits de [GLPI Pilot, révision 6ba447d3](https://github.com/M4D135/GLPI-Pilot/tree/6ba447d3b2b1f697212241a8216087dbcf7e8880/rust/src). L’application se compile sans GLPI Pilot. Les droits, les sessions et les actions métier restent dans les produits. Sur Mac, la fenêtre et les liaisons sont disponibles sans le moteur Windows.
+## Utiliser la fenêtre
+
+Depuis la racine du dépôt, lancer `cargo run --locked`. Un produit peut aussi ouvrir Relais avec `--link`.
+
+1. Lier une ou plusieurs applications puis choisir **Nouvelle conversation**. Les conversations existantes gardent leur sélection.
+2. Déplier une source pour consulter son extrait ou filtrer ses commandes. Elles sont utilisables directement, même sans modèle.
+3. Avec le pack d’IA, poser une question. Désactiver **Utiliser les commandes** pour limiter la réponse aux extraits et à l’historique.
+4. Les lectures sans paramètre peuvent partir directement. Vérifier la destination et les valeurs avant toute autre transmission. Un produit doit encore confirmer les actes sensibles dans sa propre interface.
+5. Consulter les résultats et le **Journal de la session**. Délier une application efface les conversations qui en dépendent.
+
+Les conversations et les traces restent en mémoire jusqu’à la fermeture. Aucun port, téléchargement de modèle ou service résident. Les programmes de confiance et leur configuration restent à protéger sur le poste.
+
+## Moteur et limites
+
+La génération CPU locale requiert Windows x64 et un pack Relais compatible placé à côté de l’exécutable. Les dossiers `Relais/bin` et `Relais/models` sont contrôlés avant le lancement ponctuel de llama-completion. Les poids et le moteur ne sont pas distribués ici. La console, les plans explicites, la fenêtre et les connecteurs fonctionnent sans ce pack.
+
+Le transport Windows, le catalogue de modèles et les contrôles du pack sont extraits de [GLPI Pilot, révision 6ba447d3](https://github.com/M4D135/GLPI-Pilot/tree/6ba447d3b2b1f697212241a8216087dbcf7e8880/rust/src). Relais se compile indépendamment de ce projet.
+
+La couverture dépend du catalogue et des vérifications de chaque produit. La parité entre chaque clic et chaque commande reste un objectif. Les deux connecteurs d’exemple et les essais automatisés sont synthétiques. Le modèle reçoit une sélection limitée des commandes disponibles. Un plan hors catalogue ou mal formé est refusé.
 
 ## Vérifier
 
-- `cargo test --locked --all-targets` vérifie les échanges, le catalogue et les refus.
-- `cargo test --locked --no-default-features` teste le mode sans fenêtre.
-- `cargo clippy --locked --all-targets -- -D warnings` contrôle les sources.
-- `cargo build --locked --examples` génère un connecteur fictif qui garde ses brouillons en mémoire. Son identifiant est `Exemple`.
+```bash
+cargo fmt --all --check
+cargo build --locked --bins --examples
+cargo test --locked --workspace --all-targets -- --include-ignored
+cargo test --locked --no-default-features
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
 
-La première version du protocole permet de consulter des extraits et de proposer des brouillons. Elle ne comporte ni commande arbitraire, ni envoi automatique, ni contrôle d’un poste distant. Une application doit intégrer le protocole pour pouvoir être liée.
+Le contrôle multiprocessus utilise les exemples compilés à la deuxième étape. L’option `--include-ignored` l’active sur Mac et Windows. La compilation sans les fonctionnalités par défaut permet d’utiliser uniquement la console et l’API.

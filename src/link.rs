@@ -1,11 +1,12 @@
 //! Connecteurs choisis dans la fenêtre. Un canal privé par processus, aucun port.
-use crate::session::{self, Event, INVALID, Result, Source};
+use crate::session::{self, Call, Catalog, Event, INVALID, Result, STALE, Source, plan::Run};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,9 +47,19 @@ pub fn products() -> Result<Vec<Product>> {
     }
     Ok(items)
 }
+#[derive(Debug, PartialEq, Eq)]
+pub enum Update {
+    Session,
+    Draft(bool),
+    Result,
+    Refused,
+}
 pub struct Link {
     pub source: Source,
     pub pending: Option<u64>,
+    pub catalog: Catalog,
+    call: Option<u64>,
+    since: Instant,
     pub connection: Connection,
 }
 pub struct Connection {
@@ -65,6 +76,20 @@ impl Drop for Connection {
     }
 }
 impl Connection {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> (Self, SyncSender<Event>, Receiver<Vec<u8>>) {
+        let (tx, events) = mpsc::sync_channel(12);
+        let (output, rx) = mpsc::sync_channel(4);
+        (
+            Self {
+                child: None,
+                events,
+                output,
+            },
+            tx,
+            rx,
+        )
+    }
     pub fn parent() -> Self {
         Self::new(None, std::io::stdin(), std::io::stdout())
     }
@@ -169,21 +194,82 @@ impl Link {
             connection,
             source,
             pending: None,
+            catalog: Catalog::default(),
+            call: None,
+            since: Instant::now(),
         })
     }
-    pub fn prepare(&mut self, chat: &session::Conversation, text: &str, id: u64) -> Result<()> {
-        if self.pending.is_some() {
-            return Err("Un accusé de réception est encore attendu.");
-        }
-        let draft = chat.draft(&self.source, text, id)?;
-        let frame = serde_json::to_vec(&draft).map_err(|_| INVALID)?;
-        if frame.len() >= 16384 {
-            return Err(INVALID);
+    pub fn busy(&self) -> bool {
+        self.pending.is_some() || self.call.is_some()
+    }
+    pub fn live(&self, now: u64) -> bool {
+        (self.catalog.revision == 0
+            || (self.catalog.active(now)
+                && (self.catalog.ready(now) || self.since.elapsed() < Duration::from_secs(30))))
+            && (!self.busy() || self.since.elapsed() < Duration::from_secs(180))
+    }
+    fn send(&mut self, frame: Vec<u8>) -> Result<()> {
+        if frame.len() >= 16384 || self.busy() || !self.live(session::now()) {
+            return Err(STALE);
         }
         self.connection
             .output
             .try_send(frame)
             .map_err(|_| INVALID)?;
+        self.since = Instant::now();
+        Ok(())
+    }
+    pub(crate) fn dispatch(&mut self, call: &Call) -> Result<()> {
+        let frame = call.line()?;
+        self.catalog
+            .reserve(call, self.source.revision, session::now())?;
+        self.send(frame)?;
+        self.call = Some(call.id);
+        Ok(())
+    }
+    pub fn receive(&mut self, event: Event, run: Option<&mut Run>, now: u64) -> Result<Update> {
+        if !self.live(now) {
+            return Err(STALE);
+        }
+        if let Event::Result { value, .. } = &event
+            && session::credential(&value.to_string())
+        {
+            return Err(INVALID);
+        }
+        match event {
+            Event::Login { .. } | Event::Catalog { .. } if !self.busy() => {
+                self.catalog.receive(self.source.revision, now, event)?;
+                self.since = Instant::now();
+                Ok(Update::Session)
+            }
+            Event::Receipt { .. } => self.receipt(event).map(Update::Draft),
+            Event::Result {
+                v: 1, id, revision, ..
+            } if self.call == Some(id)
+                && revision == self.source.revision
+                && self.catalog.ready(now) =>
+            {
+                self.call = None;
+                // A cancelled request can still receive its one outstanding reply.
+                if let Some(run) = run.filter(|r| r.waiting(&self.source.app, id))
+                    && run
+                        .accept(&self.source.app, &self.catalog, now, event)
+                        .is_err()
+                {
+                    return Ok(Update::Refused);
+                }
+                Ok(Update::Result)
+            }
+            _ => Err(STALE),
+        }
+    }
+    pub fn prepare(&mut self, chat: &session::Conversation, text: &str, id: u64) -> Result<()> {
+        if self.busy() {
+            return Err("Un accusé de réception est encore attendu.");
+        }
+        let draft = chat.draft(&self.source, text, id)?;
+        let frame = serde_json::to_vec(&draft).map_err(|_| INVALID)?;
+        self.send(frame)?;
         self.pending = Some(id);
         Ok(())
     }

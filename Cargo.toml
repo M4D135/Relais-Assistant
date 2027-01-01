@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+relais-api = { path = "api" }
 serde = {version = "1", features = ["derive"]}
 serde_json = "1"
 eframe = {optional=true, version = "0.31.1", default-features = false, features = ["glow","default_fonts","x11","wayland"]}
@@ -21,3 +22,7 @@ desktop = ["dep:eframe"]
 
 [profile.dev]
 debug = 0
+
+[workspace]
+members = ["api"]
+resolver = "3"

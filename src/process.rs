@@ -94,14 +94,11 @@ pub(crate) fn isolate_runtime(cmd: &mut Command) -> Result<(), &'static str> {
     if len == 0 || len >= buffer.len() {
         return Err(FAILED);
     }
-    cmd.env("PATH", std::ffi::OsString::from_wide(&buffer[..len]));
-    for (name, _) in std::env::vars_os() {
-        let key = name.to_string_lossy().to_ascii_uppercase();
-        if ["CUDA_", "LLAMA_", "GGML_"]
-            .iter()
-            .any(|prefix| key.starts_with(prefix))
-        {
-            cmd.env_remove(name);
+    cmd.env_clear()
+        .env("PATH", std::ffi::OsString::from_wide(&buffer[..len]));
+    for key in ["SystemRoot", "TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
         }
     }
     Ok(())
@@ -133,12 +130,6 @@ pub fn generate<S>(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (name, _) in std::env::vars_os() {
-        let upper = name.to_string_lossy().to_ascii_uppercase();
-        if upper.starts_with("LLAMA_") || upper.starts_with("GGML_") {
-            cmd.env_remove(name);
-        }
-    }
     isolate_runtime(&mut cmd)?;
     let clock = Instant::now();
     let mut child = Running(

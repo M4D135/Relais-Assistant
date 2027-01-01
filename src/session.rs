@@ -1,77 +1,11 @@
-//! Une liaison est un instantané révoquable. Chaque conversation choisit ses sources.
+pub use relais_api::*;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, Read};
-
-pub type Result<T> = std::result::Result<T, &'static str>;
-pub const INVALID: &str = "Liaison refusée. Vérifiez le format et la version de l’application.";
-const STALE: &str = "Contexte modifié. Recommencez sur une nouvelle sélection.";
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Source {
-    pub app: String,
-    pub reference: String,
-    pub revision: u64,
-    pub title: String,
-    pub excerpt: String,
-    pub draft: bool,
-}
-impl Source {
-    pub fn validate(&self) -> Result<()> {
-        if self.revision == 0
-            || self.app.len() > 40
-            || self.app.is_empty()
-            || !self
-                .app
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            || !valid(&self.reference, 80)
-            || !valid(&self.title, 180)
-            || !valid(&self.excerpt, 1600)
-            || self.title.contains('\n')
-            || self.reference.contains('\n')
-        {
-            return Err(INVALID);
-        }
-        Ok(())
-    }
-}
-fn valid(text: &str, limit: usize) -> bool {
-    !text.trim().is_empty()
-        && text.encode_utf16().count() <= limit
-        && !text.chars().any(|ch| {
-            ch.is_control() && !matches!(ch, '\n' | '\t')
-                || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-        })
-}
-
-#[derive(Deserialize, Serialize, Debug)]
-#[serde(deny_unknown_fields, tag = "op", rename_all = "snake_case")]
-pub enum Event {
-    Link {
-        v: u8,
-        source: Source,
-    },
-    Receipt {
-        v: u8,
-        id: u64,
-        revision: u64,
-        accepted: bool,
-    },
-    Revoke {
-        v: u8,
-    },
-}
-
-pub fn read<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> Result<T> {
-    let mut line = Vec::new();
-    if reader.take(16385).read_until(b'\n', &mut line).is_err()
-        || line.len() > 16384
-        || line.last() != Some(&b'\n')
-    {
-        return Err(INVALID);
-    }
-    serde_json::from_slice(&line).map_err(|_| INVALID)
+// Défense supplémentaire. Les produits doivent déjà exclure tout secret à la source.
+pub(crate) fn credential(text: &str) -> bool {
+    static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)\b(?:authorization|cookie|(?:access|refresh|session|id)?[_-]?token|password|passwd|mot de passe|secret|api[_-]?key|private[_-]?key)\b[\s"\\]*[:=]|\bbearer\s+\S+"#).unwrap()
+    });
+    PATTERN.is_match(text)
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,9 +19,19 @@ pub struct Question {
 pub struct Exchange {
     pub question: String,
     pub answer: String,
+    #[serde(skip)]
+    pub report: Option<String>,
 }
 impl Question {
     pub fn prompt(&self, history: &[Exchange]) -> Result<Vec<u8>> {
+        self.with_data(history, "", &())
+    }
+    pub fn with_data(
+        &self,
+        history: &[Exchange],
+        key: &str,
+        data: &impl Serialize,
+    ) -> Result<Vec<u8>> {
         if self.v != 1 || self.sources.len() > 8 || !valid(&self.question, 1200) {
             return Err(INVALID);
         }
@@ -100,11 +44,21 @@ impl Question {
         let sources:Vec<_>=self.sources.iter().enumerate().map(|(i,s)|serde_json::json!({
             "numéro":i+1, "application":s.app,"référence":s.reference,"titre":s.title,"extrait":s.excerpt
         })).collect();
+        let mut body = serde_json::json!({"sources":sources,"question":self.question});
+        if !key.is_empty() {
+            body[key] = serde_json::to_value(data).map_err(|_| INVALID)?;
+        }
         // Keep the latest complete exchanges that fit. Never trim a selected source.
         let mut start = history.len().saturating_sub(6);
         loop {
-            let frame=serde_json::json!({"sources":sources,"historique":&history[start..],"question":self.question})
-                .to_string().replace('<',"\\u003c").replace('>',"\\u003e");
+            body["historique"] = serde_json::json!(&history[start..]);
+            let frame = body
+                .to_string()
+                .replace('<', "\\u003c")
+                .replace('>', "\\u003e");
+            if credential(&frame) {
+                return Err("Retirez les informations de connexion avant de continuer.");
+            }
             if frame.len() <= 8192 {
                 return Ok(frame.into_bytes());
             }

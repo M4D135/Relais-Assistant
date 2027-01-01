@@ -1,44 +1,27 @@
-use eframe::egui::{self, Color32, RichText};
-use relais_assistant::{
-    link::{Connection, Link, Product, products},
+use crate::{
+    controller::{Assistant, Stage},
+    link::products,
     session::*,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, TryRecvError},
-};
-use std::time::{Duration, Instant};
-
+use eframe::egui::{self, Color32, RichText};
+use std::time::Duration;
 const INK: Color32 = Color32::from_rgb(25, 49, 61);
 const TEAL: Color32 = Color32::from_rgb(3, 105, 98);
-struct Task {
-    thread: usize,
-    question: String,
-    stop: Arc<AtomicBool>,
-    rx: Receiver<Result<String>>,
-}
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+fn effect_label(effect: Effect) -> &'static str {
+    match effect {
+        Effect::Read => "Lecture",
+        Effect::Write => "Écriture",
+        Effect::Draft => "Brouillon",
+        Effect::Navigate => "Navigation",
+        Effect::Unavailable => "Indisponible",
     }
 }
-struct Waiting {
-    expected: Option<String>,
-    since: Instant,
-    connection: Connection,
-}
 struct Window {
-    apps: Vec<Product>,
-    links: Vec<Link>,
-    waiting: Vec<Waiting>,
-    chats: Vec<Conversation>,
-    current: usize,
-    selected: Vec<String>,
-    task: Option<Task>,
-    notice: String,
+    core: Assistant,
     transfer: Option<(Source, String)>,
-    serial: u64,
+    use_tools: bool,
+    filter: String,
+    form: Option<(String, Command, std::collections::BTreeMap<String, String>)>,
 }
 
 pub fn run(parent: bool) -> eframe::Result {
@@ -65,167 +48,46 @@ pub fn run(parent: bool) -> eframe::Result {
             });
             let config = products();
             let notice = config.as_ref().err().copied().unwrap_or_default().into();
-            let mut w = Window {
-                apps: config.unwrap_or_default(),
-                links: vec![],
-                waiting: vec![],
-                chats: vec![Conversation::default()],
-                current: 0,
-                selected: vec![],
-                task: None,
-                notice,
-                transfer: None,
-                serial: 0,
-            };
+            let mut core = Assistant::new(config.unwrap_or_default());
+            core.notice = notice;
+            core.origin = crate::journal::Origin::Gui;
             if parent {
-                w.waiting.push(Waiting {
-                    expected: None,
-                    since: Instant::now(),
-                    connection: Connection::parent(),
-                })
+                core.parent()
             }
-            Ok(Box::new(w))
+            Ok(Box::new(Window {
+                core,
+                transfer: None,
+                use_tools: true,
+                filter: String::new(),
+                form: None,
+            }))
         }),
     )
 }
-
 impl Window {
-    fn revoke(&mut self, i: usize) {
-        let app = self.links.remove(i).source.app;
-        self.selected.retain(|s| s != &app);
-        self.transfer = None;
-        for (index, c) in self.chats.iter_mut().enumerate() {
-            if c.forget(&app) && self.task.as_ref().is_some_and(|t| t.thread == index) {
-                self.task = None
-            }
+    fn manual(
+        &mut self,
+        app: String,
+        cmd: Command,
+        fields: &std::collections::BTreeMap<String, String>,
+    ) -> Result<()> {
+        if self.core.task.is_some() {
+            return Err(STALE);
         }
-        self.notice =
-            format!("Accès à {app} retiré. Les conversations concernées ont été effacées.");
-    }
-    fn poll(&mut self) {
-        for i in (0..self.waiting.len()).rev() {
-            let w = &self.waiting[i];
-            let event = w.connection.events.try_recv();
-            if matches!(event, Err(TryRecvError::Empty))
-                && w.since.elapsed() < Duration::from_secs(30)
-            {
-                continue;
-            }
-            let w = self.waiting.remove(i);
-            if let Ok(Event::Link { v: 1, source }) = event
-                && self.links.len() < 8
-                && !self.links.iter().any(|l| l.source.app == source.app)
-                && let Ok(link) = Link::accept(w.connection, source, w.expected.as_deref())
-            {
-                self.notice = format!(
-                    "{} est disponible. Choisissez les sources de la conversation.",
-                    link.source.app
-                );
-                self.selected.push(link.source.app.clone());
-                self.links.push(link);
-                if w.expected.is_none() {
-                    self.new_chat()
-                }
-            } else {
-                self.notice = INVALID.into()
-            }
-        }
-        for i in (0..self.links.len()).rev() {
-            let link = &mut self.links[i];
-            match link.connection.events.try_recv() {
-                Err(TryRecvError::Empty) => {}
-                Ok(event) => match link.receipt(event) {
-                    Ok(yes) => {
-                        self.notice = format!(
-                            "{} · {}",
-                            link.source.app,
-                            if yes {
-                                "Brouillon préparé. Vérifiez-le dans l’application."
-                            } else {
-                                "Demande refusée."
-                            }
-                        )
+        let mut args = Args::new();
+        for (name, kind) in cmd.params {
+            let value = fields.get(&name).ok_or(INVALID)?;
+            args.insert(
+                name,
+                match kind {
+                    Kind::Text => value.clone().into(),
+                    Kind::Boolean | Kind::Integer => {
+                        serde_json::from_str(value).map_err(|_| INVALID)?
                     }
-                    Err(_) => self.revoke(i),
                 },
-                Err(_) => self.revoke(i),
-            }
+            );
         }
-        if let Some(task) = &self.task {
-            let answer = match task.rx.try_recv() {
-                Err(TryRecvError::Empty) => return,
-                Err(_) => Err("Génération interrompue."),
-                Ok(v) => v,
-            };
-            let chat = &mut self.chats[task.thread];
-            match answer {
-                Ok(answer) => chat.turns.push(Exchange {
-                    question: task.question.clone(),
-                    answer,
-                }),
-                Err(e) => {
-                    chat.input.clone_from(&task.question);
-                    self.notice = e.into()
-                }
-            }
-            self.task = None;
-        }
-    }
-    fn new_chat(&mut self) {
-        let mut sources = vec![];
-        for name in &self.selected {
-            if let Some(link) = self.links.iter().find(|l| l.source.app == *name) {
-                sources.push(link.source.clone())
-            }
-        }
-        let chat = Conversation {
-            sources,
-            ..Default::default()
-        };
-        if self.chats.len() == 1
-            && self.chats[0].turns.is_empty()
-            && self.chats[0].input.is_empty()
-            && self.chats[0].sources.is_empty()
-            && self.task.is_none()
-        {
-            self.chats[0] = chat;
-        } else {
-            self.current = self.chats.len();
-            self.chats.push(chat)
-        }
-        self.notice.clear();
-    }
-    fn ask(&mut self) {
-        let chat = &mut self.chats[self.current];
-        if self.task.is_some() || chat.input.trim().is_empty() {
-            return;
-        }
-        let q = Question {
-            v: 1,
-            question: chat.input.trim().into(),
-            sources: chat.sources.clone(),
-        };
-        let data = match q.prompt(&chat.turns) {
-            Ok(data) => data,
-            Err(e) => {
-                self.notice = e.into();
-                return;
-            }
-        };
-        let (tx, rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(relais_assistant::answer(data, &flag));
-        });
-        self.task = Some(Task {
-            thread: self.current,
-            question: q.question,
-            stop,
-            rx,
-        });
-        chat.input.clear();
-        self.notice.clear();
+        self.core.call(app, cmd.name, args)
     }
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("Relais").size(28.).color(TEAL).strong());
@@ -233,14 +95,14 @@ impl Window {
         ui.add_space(12.);
         ui.strong("Applications liées");
         let mut forget = None;
-        for (i, l) in self.links.iter().enumerate() {
+        for (i, l) in self.core.links.iter().enumerate() {
             let app = &l.source.app;
-            let mut selected = self.selected.contains(app);
+            let mut selected = self.core.selected.contains(app);
             if ui.checkbox(&mut selected, app).changed() {
                 if selected {
-                    self.selected.push(app.to_owned());
+                    self.core.selected.push(app.to_owned());
                 } else {
-                    self.selected.retain(|s| s != app);
+                    self.core.selected.retain(|s| s != app);
                 }
             }
             ui.horizontal_wrapped(|ui| {
@@ -249,19 +111,33 @@ impl Window {
                     forget = Some(i)
                 }
             });
-            if l.pending.is_some() {
-                ui.small("Accusé en attente");
+            if l.catalog.active(now()) {
+                ui.small(format!("{} · {}", l.catalog.account, l.catalog.role));
+                if l.catalog.ready(now()) {
+                    ui.small(format!(
+                        "{} commandes · session valide encore {} min",
+                        l.catalog.commands(now()).count(),
+                        l.catalog.expires.saturating_sub(now()).div_ceil(60)
+                    ));
+                } else {
+                    ui.small("Réception du catalogue…");
+                }
+            }
+            if l.busy() {
+                ui.small("Réponse en attente");
             }
         }
         if let Some(i) = forget {
-            self.revoke(i)
+            self.core.revoke(i)
         }
-        if self.links.is_empty() && self.apps.is_empty() {
+        if self.core.links.is_empty() && self.core.apps.is_empty() {
             ui.label("Ouvrez Relais depuis une application ou configurez un connecteur local.");
         }
-        for product in &self.apps {
-            if self.links.iter().any(|l| l.source.app == product.app)
+        let mut launch = None;
+        for product in &self.core.apps {
+            if self.core.links.iter().any(|l| l.source.app == product.app)
                 || self
+                    .core
                     .waiting
                     .iter()
                     .any(|w| w.expected.as_ref() == Some(&product.app))
@@ -273,48 +149,60 @@ impl Window {
                 .on_hover_text(product.executable.display().to_string())
                 .clicked()
             {
-                match Connection::launch(product) {
-                    Ok(connection) => self.waiting.push(Waiting {
-                        expected: Some(product.app.clone()),
-                        connection,
-                        since: Instant::now(),
-                    }),
-                    Err(e) => self.notice = e.into(),
-                }
+                launch = Some(product.app.clone());
             }
         }
-        if !self.waiting.is_empty() {
+        if let Some(app) = launch
+            && let Err(e) = self.core.connect(&app)
+        {
+            self.core.notice = e.into()
+        }
+        if !self.core.waiting.is_empty() {
             ui.spinner();
             ui.small("Autorisation en attente…");
         }
         ui.add_space(4.);
         if ui.button("+  Nouvelle conversation").clicked() {
-            self.new_chat()
+            self.core.new_chat()
         }
         ui.small("La sélection s’applique à la prochaine conversation.");
         ui.separator();
+        ui.collapsing("Journal de la session", |ui| {
+            for entry in self.core.journal.entries.iter().rev() {
+                let e = &entry.event;
+                ui.small(format!(
+                    "Plan {} · {} · {} #{} · {} · {:?} · {:?}",
+                    entry.plan, e.ts, e.app, e.id, e.name, e.origin, e.status
+                ))
+                .on_hover_text(format!("Révision {}", e.revision));
+            }
+        });
         ui.strong("Conversations");
-        for (i, chat) in self.chats.iter().enumerate().rev() {
+        for (i, chat) in self.core.chats.iter().enumerate().rev() {
             let label = chat.turns.first().map_or_else(
                 || format!("Conversation {}", i + 1),
                 |t| t.question.chars().take(28).collect(),
             );
-            if ui.selectable_label(i == self.current, label).clicked() {
-                self.current = i
+            if ui.selectable_label(i == self.core.current, label).clicked() {
+                self.core.current = i
             }
         }
     }
     fn compose(&mut self, ui: &mut egui::Ui) {
-        if !self.notice.is_empty() {
+        if !self.core.notice.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("Fermer").clicked() {
-                    self.notice.clear()
+                    self.core.notice.clear()
                 }
-                ui.colored_label(TEAL, &self.notice);
+                ui.colored_label(TEAL, &self.core.notice);
             });
         }
-        let busy = self.task.as_ref().is_some_and(|t| t.thread == self.current);
-        let chat = &mut self.chats[self.current];
+        let busy = self
+            .core
+            .task
+            .as_ref()
+            .is_some_and(|t| t.thread == self.core.current);
+        let chat = &mut self.core.chats[self.core.current];
         let input = ui.add_enabled(
             !busy,
             egui::TextEdit::multiline(&mut chat.input)
@@ -325,14 +213,28 @@ impl Window {
         );
         let mut send = input.has_focus()
             && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        let mut cancel = false;
         let mut clear = false;
+        if self
+            .core
+            .links
+            .iter()
+            .any(|l| chat.sources.contains(&l.source) && l.catalog.ready(now()))
+        {
+            ui.checkbox(
+                &mut self.use_tools,
+                "Utiliser les commandes des applications · lectures sans paramètre automatiques",
+            );
+        }
         ui.horizontal_wrapped(|ui| {
-            if let Some(t) = &self.task {
+            if let Some(t) = &self.core.task {
                 ui.spinner();
-                ui.label("Génération locale…");
-                if ui.button("Annuler").clicked() {
-                    t.stop.store(true, Ordering::Release)
-                }
+                ui.label(match &t.stage {
+                    Stage::Model(_, Some(_)) => "Préparation du plan…",
+                    Stage::Model(_, None) => "Génération locale…",
+                    Stage::Calls(_) => "Commandes en cours…",
+                });
+                cancel = ui.button("Annuler").clicked();
             } else {
                 send |= ui
                     .add_enabled(
@@ -343,7 +245,8 @@ impl Window {
                     .clicked();
             }
             for s in &chat.sources {
-                if s.draft
+                if self.core.task.is_none()
+                    && s.draft
                     && !chat.input.trim().is_empty()
                     && ui.button(format!("Préparer dans {}…", s.app)).clicked()
                 {
@@ -354,14 +257,19 @@ impl Window {
                 .add_enabled(!busy, egui::Button::new("Effacer la conversation"))
                 .clicked();
         });
-        if clear {
-            *chat = Conversation::default()
-        } else if send {
-            self.ask()
+        if cancel {
+            self.core.cancel(
+                "Demande arrêtée. Les appels déjà transmis restent à vérifier dans les produits.",
+            );
+        } else if clear {
+            self.filter.clear();
+            let _ = self.core.clear();
+        } else if send && let Err(e) = self.core.ask(self.use_tools) {
+            self.core.notice = e.into()
         }
     }
     fn conversation(&mut self, ui: &mut egui::Ui) {
-        let chat = &self.chats[self.current];
+        let chat = &self.core.chats[self.core.current];
         ui.heading(if chat.sources.is_empty() {
             "Conversation locale"
         } else if chat.sources.len() == 1 {
@@ -370,13 +278,21 @@ impl Window {
             "Conversation commune"
         });
         for (i, s) in chat.sources.iter().enumerate() {
+            let catalog = self
+                .core
+                .links
+                .iter()
+                .find(|l| l.source == *s && l.catalog.ready(now()))
+                .map(|l| &l.catalog);
             ui.collapsing(
                 format!(
                     "[{}]  {} · {}   {}",
                     i + 1,
                     s.app,
                     s.reference,
-                    if s.draft {
+                    if catalog.is_some() {
+                        "Commandes disponibles"
+                    } else if s.draft {
                         "Brouillons autorisés"
                     } else {
                         "Lecture seule"
@@ -385,23 +301,77 @@ impl Window {
                 |ui| {
                     ui.strong(&s.title);
                     ui.label(&s.excerpt);
+                    if let Some(catalog) = catalog {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .hint_text("Filtrer les commandes…"),
+                        );
+                        let filter = self.filter.to_lowercase();
+                        let available: Vec<_> = catalog
+                            .commands(now())
+                            .filter(|c| {
+                                filter.is_empty()
+                                    || c.name.to_lowercase().contains(&filter)
+                                    || c.description.to_lowercase().contains(&filter)
+                            })
+                            .collect();
+                        egui::ScrollArea::vertical()
+                            .id_salt(&s.app)
+                            .max_height(190.)
+                            .show_rows(ui, 32., available.len(), |ui, range| {
+                                for c in &available[range] {
+                                    let button = egui::Button::new(format!(
+                                        "{} · {}",
+                                        effect_label(c.effect),
+                                        c.name
+                                    ));
+                                    if ui
+                                        .add_enabled(
+                                            self.core.task.is_none()
+                                                && c.effect != Effect::Unavailable,
+                                            button,
+                                        )
+                                        .on_hover_text(&c.description)
+                                        .clicked()
+                                    {
+                                        self.form =
+                                            Some((s.app.clone(), (*c).clone(), Default::default()));
+                                    }
+                                }
+                            });
+                    }
                 },
             );
         }
         ui.separator();
-        if chat.turns.is_empty() && self.task.as_ref().is_none_or(|t| t.thread != self.current) {
+        if chat.turns.is_empty()
+            && self
+                .core
+                .task
+                .as_ref()
+                .is_none_or(|t| t.thread != self.core.current)
+        {
             ui.add_space(26.);
             ui.heading("Que souhaitez-vous éclaircir ?");
-            ui.label("Relais répond à partir des extraits de cette conversation. Dépliez une source pour vérifier ce que l’application a partagé.");
+            ui.label("Dépliez une source pour consulter son extrait et ses commandes. Seuls les produits de cette conversation peuvent être interrogés.");
             ui.label("Les échanges restent en mémoire jusqu’à la fermeture. Chaque transfert de brouillon demande votre accord.");
         }
-        for turn in &chat.turns {
+        for (index, turn) in chat.turns.iter().enumerate() {
             ui.strong("Vous");
             ui.label(&turn.question);
             ui.colored_label(TEAL, "Relais");
             ui.label(&turn.answer);
+            if let Some(report) = &turn.report {
+                egui::CollapsingHeader::new("Résultats des applications")
+                    .id_salt(index)
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.monospace(report);
+                    });
+            }
             for s in &chat.sources {
-                if s.draft
+                if self.core.task.is_none()
+                    && s.draft
                     && ui
                         .button(format!("Proposer cette réponse à {}…", s.app))
                         .clicked()
@@ -411,21 +381,37 @@ impl Window {
             }
             ui.separator();
         }
-        if let Some(task) = &self.task
-            && task.thread == self.current
+        if let Some(task) = &self.core.task
+            && task.thread == self.core.current
         {
             ui.strong("Vous");
-            ui.label(&task.question);
+            ui.label(&task.question.question);
         }
     }
 }
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.poll();
-        if !self.links.is_empty() || !self.waiting.is_empty() || self.task.is_some() {
+        self.render(ctx);
+    }
+}
+impl Window {
+    fn render(&mut self, ctx: &egui::Context) {
+        let epoch = self.core.epoch;
+        self.core.poll();
+        if self.core.epoch != epoch {
+            self.form = None;
+            self.transfer = None;
+            self.filter.clear();
+        }
+        if !self.core.links.is_empty() || !self.core.waiting.is_empty() || self.core.task.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        let active = self.transfer.is_none();
+        let review = match self.core.task.as_ref().map(|t| &t.stage) {
+            Some(Stage::Calls(exec)) => exec.review().is_some(),
+            _ => false,
+        };
+        let active = self.transfer.is_none() && self.form.is_none() && !review;
         egui::SidePanel::left("apps")
             .default_width(255.)
             .min_width(210.)
@@ -446,24 +432,110 @@ impl eframe::App for Window {
                 ui.disable()
             }
             egui::ScrollArea::vertical()
-                .id_salt(self.current)
+                .id_salt(self.core.current)
                 .stick_to_bottom(true)
                 .show(ui, |ui| self.conversation(ui));
         });
-        if let Some((target, mut text)) = self.transfer.take() {
+        if review
+            && let Some(task) = &mut self.core.task
+            && let Stage::Calls(exec) = &mut task.stage
+            && let Some(item) = exec.review()
+        {
+            let id = item.call.id;
+            let mut approve = false;
+            let mut cancel = false;
+            egui::Window::new("Vérifier la commande").collapsible(false).default_width(520.).show(ctx,|ui|{
+                ui.heading(format!("{} · {}",item.app,item.call.name));
+                if let Some(link)=self.core.links.iter().find(|l|l.source.app==item.app){
+                    ui.label(format!("{} · {} · {}",effect_label(item.effect),link.catalog.account,link.catalog.role));
+                }
+                ui.label(&task.question.question);
+                ui.label("Vérifiez les valeurs transmises, y compris celles provenant des autres applications. Toute action sensible doit encore être confirmée dans le produit.");
+                egui::ScrollArea::vertical().max_height(240.).show(ui,|ui|{
+                    for (key,value) in &item.call.args{
+                        ui.strong(key);
+                        ui.monospace(value.to_string());
+                    }
+                });
+                ui.horizontal_wrapped(|ui|{
+                    cancel=ui.button("Arrêter le plan").clicked();
+                    approve=ui.button(format!("Transmettre à {}",item.app)).clicked();
+                });
+            });
+            if cancel {
+                self.core
+                    .cancel("Plan arrêté. Aucun nouvel appel ne sera transmis.");
+            } else if approve && let Err(e) = self.core.approve(id) {
+                self.core.cancel(e);
+            }
+        } else if let Some((app, cmd, mut fields)) = self.form.take() {
+            let mut keep = true;
+            let mut send = false;
+            egui::Window::new("Commande du produit")
+                .collapsible(false)
+                .default_width(470.)
+                .show(ctx, |ui| {
+                    ui.heading(format!("{} · {}", app, cmd.name));
+                    ui.label(&cmd.description);
+                    egui::ScrollArea::vertical()
+                        .max_height(240.)
+                        .show(ui, |ui| {
+                            for (name, kind) in &cmd.params {
+                                let value = fields.entry(name.clone()).or_default();
+                                if *kind == Kind::Boolean {
+                                    let mut checked = value == "true";
+                                    ui.checkbox(&mut checked, name);
+                                    *value = checked.to_string();
+                                } else {
+                                    ui.label(format!(
+                                        "{} · {}",
+                                        name,
+                                        if *kind == Kind::Integer {
+                                            "entier"
+                                        } else {
+                                            "texte"
+                                        }
+                                    ));
+                                    ui.text_edit_singleline(value);
+                                }
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        if ui.button("Annuler").clicked() {
+                            keep = false
+                        }
+                        send = ui
+                            .button(if cmd.effect == Effect::Read && cmd.params.is_empty() {
+                                "Lire"
+                            } else {
+                                "Vérifier…"
+                            })
+                            .clicked();
+                    });
+                    if send {
+                        match self.manual(app.clone(), cmd.clone(), &fields) {
+                            Ok(()) => keep = false,
+                            Err(_) => {
+                                ui.label("Vérifiez les paramètres et la session.");
+                            }
+                        }
+                    }
+                });
+            if keep {
+                self.form = Some((app, cmd, fields));
+            }
+        } else if let Some((target, mut text)) = self.transfer.take() {
             let mut keep = true;
             egui::Window::new("Vérifier le transfert").collapsible(false).resizable(true).default_width(500.).show(ctx,|ui|{
                 ui.heading(format!("{} · {}",target.app,target.reference));
                 ui.label("Seuls ce texte et les noms des applications sources seront transmis. Le produit destinataire doit valider ses droits. Aucun envoi final.");
-                ui.label(format!("Sources · {}",self.chats[self.current].sources.iter().map(|s|s.app.as_str()).collect::<Vec<_>>().join(", ")));
+                ui.label(format!("Sources · {}",self.core.chats[self.core.current].sources.iter().map(|s|s.app.as_str()).collect::<Vec<_>>().join(", ")));
                 ui.add(egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).desired_rows(8));
                 ui.horizontal(|ui|{
                     if ui.button("Annuler").clicked(){keep=false}
                     if ui.button("Transmettre le brouillon").clicked(){
                         keep=false;
-                        self.serial+=1;
-                        self.notice=match self.links.iter_mut().find(|l|l.source==target).ok_or(INVALID)
-                            .and_then(|l|l.prepare(&self.chats[self.current],&text,self.serial)){
+                        self.core.notice=match self.core.draft(&target.app,&text){
                                 Ok(())=>"Brouillon transmis au connecteur. Accusé en attente.",
                                 Err(e)=>e
                             }.to_string();
@@ -474,5 +546,53 @@ impl eframe::App for Window {
                 self.transfer = Some((target, text))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn review_and_revocation_render_at_both_window_sizes() {
+        let (core, tx, rx) = crate::controller::fixture();
+        let mut window = Window {
+            core,
+            transfer: None,
+            use_tools: true,
+            filter: String::new(),
+            form: None,
+        };
+        let ctx = egui::Context::default();
+        for size in [[700., 480.], [1080., 710.]] {
+            let command = window.core.links[0]
+                .catalog
+                .get(now(), "save")
+                .unwrap()
+                .clone();
+            window
+                .manual("Demo".into(), command, &Default::default())
+                .unwrap();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+                    ..Default::default()
+                },
+                |ctx| window.render(ctx),
+            );
+            assert!(!output.shapes.is_empty());
+            assert!(rx.try_recv().is_err());
+            assert_eq!(
+                window
+                    .core
+                    .request(crate::commands::Request::Status {})
+                    .unwrap()["state"],
+                "review"
+            );
+            window.core.cancel("Arrêt");
+        }
+        window.transfer = Some((window.core.chats[0].sources[0].clone(), "Essai".into()));
+        tx.send(Event::Revoke { v: 1 }).unwrap();
+        let _ = ctx.run(Default::default(), |ctx| window.render(ctx));
+        assert!(window.transfer.is_none() && window.core.chats[0].sources.is_empty());
     }
 }
