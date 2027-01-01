@@ -1990,8 +1990,9 @@ dependencies = [
 name = "relais-assistant"
 version = "0.1.0"
 dependencies = [
- "core-graphics",
  "eframe",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "regex",
  "relais-api",
  "serde",

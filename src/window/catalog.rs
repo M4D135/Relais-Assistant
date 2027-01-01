@@ -135,10 +135,12 @@ impl Window {
                     ui.disable()
                 }
                 ui.horizontal(|ui| {
-                    ui.colored_label(colors.muted, "Conversation   /");
+                    ui.colored_label(colors.muted, format!("Conversation {}   /", thread + 1));
                     ui.heading("Commandes");
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Retour au chat").clicked() {
+                        if ctx.viewport_id() == egui::ViewportId::ROOT
+                            && ui.button("Retour au chat").clicked()
+                        {
                             self.nav.tools = false
                         }
                     });

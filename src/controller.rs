@@ -219,10 +219,13 @@ impl Assistant {
         self.selected.retain(|s| s != &app);
         self.epoch += 1;
         self.desktop.projections.clear();
+        self.desktop
+            .windows
+            .retain(|w| w.tab != crate::desktop::Tab::Catalog);
         self.receipt = None;
         for (index, c) in self.chats.iter_mut().enumerate() {
             if c.forget(&app) {
-                self.desktop.detached.remove(&index);
+                self.desktop.release(index);
                 if let Some(task) = &self.task
                     && task.thread == index
                 {
@@ -401,7 +404,10 @@ impl Assistant {
         Ok(())
     }
     pub(crate) fn ask(&mut self, use_tools: bool) -> Result<()> {
-        let chat = &mut self.chats[self.desktop.current];
+        self.ask_at(self.desktop.current, use_tools)
+    }
+    pub(crate) fn ask_at(&mut self, thread: usize, use_tools: bool) -> Result<()> {
+        let chat = &mut self.chats[thread];
         if self.task.is_some() || chat.input.trim().is_empty() {
             return Err(INVALID);
         }
@@ -438,7 +444,7 @@ impl Assistant {
             )
         };
         self.task = Some(Task {
-            thread: self.desktop.current,
+            thread,
             question: q,
             stage,
             stop,
@@ -452,10 +458,13 @@ impl Assistant {
         Ok(())
     }
     pub fn pilot(&mut self, question: String) -> Result<()> {
+        self.pilot_at(self.desktop.current, question)
+    }
+    pub(crate) fn pilot_at(&mut self, thread: usize, question: String) -> Result<()> {
         if self.task.is_some() || !valid(&question, 1200) || credential(&question) {
             return Err(INVALID);
         }
-        let chat = &self.chats[self.desktop.current];
+        let chat = &self.chats[thread];
         let q = Question {
             v: 1,
             question,
@@ -465,7 +474,7 @@ impl Assistant {
         let stop = Arc::new(AtomicBool::new(false));
         let stage = Stage::generate(data, Some(offer), stop.clone(), chat.engine.clone());
         self.task = Some(Task {
-            thread: self.desktop.current,
+            thread,
             question: q,
             stage,
             stop,
@@ -549,20 +558,22 @@ impl Assistant {
         Err(STALE)
     }
     pub fn clear(&mut self) -> Result<()> {
-        if self
-            .task
-            .as_ref()
-            .is_some_and(|t| t.thread == self.desktop.current)
-        {
+        self.clear_at(self.desktop.current)
+    }
+    pub(crate) fn clear_at(&mut self, thread: usize) -> Result<()> {
+        if self.task.as_ref().is_some_and(|t| t.thread == thread) {
             return Err(STALE);
         }
-        if matches!(self.outcome,Ok(Some((i,_))) if i==self.desktop.current) {
+        if matches!(self.outcome,Ok(Some((i,_))) if i==thread) {
             self.outcome = Ok(None)
         }
         self.epoch += 1;
         self.desktop.projections.clear();
-        self.desktop.detached.remove(&self.desktop.current);
-        self.chats[self.desktop.current] = Conversation::default();
+        self.desktop
+            .windows
+            .retain(|w| w.tab != crate::desktop::Tab::Catalog);
+        self.desktop.release(thread);
+        self.chats[thread] = Conversation::default();
         Ok(())
     }
     pub fn draft(&mut self, app: &str, text: &str) -> Result<()> {

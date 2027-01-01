@@ -46,6 +46,32 @@ pub enum Panel {
     Commands,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tab {
+    Chat(usize),
+    Catalog,
+}
+
+/// Placement demandé dans la session. Le système reste libre de déplacer la fenêtre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    pub tab: Tab,
+    pub screen: Option<usize>,
+    pub slot: Option<usize>,
+}
+
+impl Placement {
+    pub fn new(tab: Tab) -> Self {
+        Self {
+            tab,
+            screen: None,
+            slot: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
@@ -86,6 +112,10 @@ pub enum Change {
     },
     Undo {},
     Merge {},
+    Float(Placement),
+    Recall {
+        tab: Option<Tab>,
+    },
     Back {},
     Forward {},
     Detach {
@@ -105,6 +135,7 @@ pub struct Desktop {
     pub layout: Layout,
     pub panes: Vec<usize>,
     pub detached: BTreeSet<usize>,
+    pub windows: Vec<Placement>,
     #[serde(skip)]
     previous: Option<(Layout, Vec<usize>, usize)>,
     #[serde(skip)]
@@ -123,6 +154,7 @@ impl Default for Desktop {
             layout: Layout::Single,
             panes: vec![0],
             detached: BTreeSet::new(),
+            windows: vec![],
             previous: None,
             back: vec![],
             forward: vec![],
@@ -130,6 +162,18 @@ impl Default for Desktop {
     }
 }
 impl Desktop {
+    pub fn floating(&self, tab: Tab) -> bool {
+        self.windows.iter().any(|w| w.tab == tab)
+    }
+    pub(crate) fn release(&mut self, index: usize) {
+        self.detached.remove(&index);
+        self.windows.retain(|w| w.tab != Tab::Chat(index));
+    }
+    pub(crate) fn recall_all(&mut self) {
+        self.windows.clear();
+        self.detached.clear();
+        self.projections.clear();
+    }
     pub fn can_undo(&self) -> bool {
         self.previous.is_some()
     }
@@ -216,7 +260,7 @@ impl Desktop {
             Close { index } if self.tabs.len() > 1 && !self.pinned.contains(&index) => {
                 let pos = position(index)?;
                 self.tabs.remove(pos);
-                self.detached.remove(&index);
+                self.release(index);
                 if self.current == index {
                     self.current = self.tabs[pos.min(self.tabs.len() - 1)]
                 }
@@ -261,8 +305,26 @@ impl Desktop {
                     },
                     count,
                 )?;
-                self.detached.clear();
-                self.projections.clear();
+                self.recall_all();
+            }
+            Float(w) => {
+                if let Tab::Chat(index) = w.tab {
+                    position(index)?;
+                }
+                if w.screen == Some(0) || w.slot.is_some_and(|s| s >= 13) {
+                    return Err(INVALID);
+                }
+                if let Some(window) = self.windows.iter_mut().find(|p| p.tab == w.tab) {
+                    if w.screen.is_some() || w.slot.is_some() {
+                        *window = w;
+                    }
+                } else {
+                    self.windows.push(w);
+                }
+            }
+            Recall { tab: None } => self.recall_all(),
+            Recall { tab: Some(tab) } if self.floating(tab) => {
+                self.windows.retain(|w| w.tab != tab);
             }
             Detach { index } => {
                 position(index)?;
@@ -278,6 +340,45 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Change::*, *};
+    #[test]
+    fn floating_windows_validate_targets_and_preserve_layout() {
+        let mut d = Desktop::default();
+        d.apply(Select { index: 1 }, 2).unwrap();
+        d.apply(
+            Arrange {
+                layout: Layout::Left,
+                index: None,
+            },
+            2,
+        )
+        .unwrap();
+        let before = d.clone();
+        let change = serde_json::from_str::<Change>(
+            r#"{"action":"float","tab":{"chat":0},"screen":2,"slot":4}"#,
+        )
+        .unwrap();
+        d.apply(change, 2).unwrap();
+        d.apply(change, 2).unwrap();
+        d.apply(Float(Placement::new(Tab::Catalog)), 2).unwrap();
+        assert_eq!(d.windows.len(), 2);
+        for invalid in [
+            Placement::new(Tab::Chat(2)),
+            Placement {
+                tab: Tab::Catalog,
+                screen: Some(0),
+                slot: None,
+            },
+            Placement {
+                tab: Tab::Chat(0),
+                screen: None,
+                slot: Some(13),
+            },
+        ] {
+            assert!(d.apply(Float(invalid), 2).is_err());
+        }
+        d.apply(Recall { tab: None }, 2).unwrap();
+        assert_eq!(d, before);
+    }
     #[test]
     fn placement_is_reversible_and_never_duplicates_a_tab() {
         let mut d = Desktop::default();

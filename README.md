@@ -64,7 +64,7 @@ Les conversations et les traces restent en mémoire jusqu’à la fermeture. Auc
 Sur un écran d’au moins 1 080 × 730 points, le **Trio assistance** réunit les conversations à gauche, l’échange actif en haut à droite et les sources et commandes en bas à droite. Le premier clic active le volet. Un lot de conversations sert à organiser des onglets. Aucune opération groupée sur les applications.
 
 - Glisser un onglet, y compris **Catalogue**, pour le déplacer. Glisser la barre de titre d’un volet sur un autre pour les permuter. Avec le titre sélectionné, Alt et les flèches permutent les volets. Le seuil de glissement est de 7 points. Déplacer les séparateurs ou les sélectionner puis utiliser les flèches pour changer les proportions. Maj accélère le déplacement. Début ou un double clic recentre la séparation.
-- Utiliser l’icône du titre pour détacher une projection en lecture seule. **Alt D** détache la conversation active. La liste et le catalogue suivent les filtres de la session. **Pleine largeur** privilégie l’échange et **Répartir** permet aussi de placer plusieurs chats côte à côte.
+- L’icône du titre de l’échange détache la conversation dans une fenêtre interactive. **Alt D** garde un aperçu en lecture seule. La liste et le catalogue suivent les filtres de la session. **Pleine largeur** privilégie l’échange et **Répartir** permet aussi de placer plusieurs chats côte à côte.
 - Ouvrir **Affichage → Personnaliser le bureau** avec **Alt P** pour modifier le thème, le côté et la largeur de la navigation (160 à 440 points), la longueur des titres, la hauteur des lignes (24 à 56 points) et l’ordre ou la visibilité des colonnes. Le sujet et le nom de commande restent visibles pour identifier la cible.
 - Choisir une des trois **Présentations locales** puis **Mémoriser** pour y conserver les réglages visuels. **Appliquer** rappelle le numéro choisi sans modifier le démarrage.
 - **Enregistrer** conserve les réglages de présentation dans `affichage.json` à côté du programme. La fenêtre les charge au démarrage. **Recharger** annule les réglages non enregistrés. Pour revenir durablement à la configuration initiale, choisir **Par défaut** puis **Enregistrer**.
@@ -77,8 +77,17 @@ La colonne gauche regroupe les conversations par source. Le bouton de navigation
 
 - **Catalogue** liste les commandes disponibles des produits de la conversation. Le filtre **Indisponible** montre séparément les commandes signalées comme inaccessibles par les applications. Leur exécution reste bloquée. Filtrer par texte et par effet, trier par colonne, puis sélectionner une ligne pour voir sa fiche. Ctrl/Cmd permet une sélection multiple et Maj sélectionne une plage. Seule une sélection unique et visible permet d’ouvrir une commande.
 - **Ctrl/Cmd T** ouvre une conversation. Les flèches gauche et droite, Début et Fin parcourent les onglets. Ajouter Alt pour déplacer le titre. Le clic droit permet d’épingler, de détacher ou de fermer un onglet.
-- **Répartir** ou **Alt M** propose les moitiés horizontales et verticales, deux tiers, trois ou quatre volets. Glisser un onglet sur un bord montre le placement. Échap annule le glissement. **Alt Z** annule le placement. **Alt R** réunit le bureau.
-- Le premier clic sur un volet inactif l’active. Une fenêtre détachée affiche la conversation en lecture seule. **Rattacher** ou fermer cette fenêtre laisse la conversation accessible dans la fenêtre principale.
+- **Répartir** ou **Alt M** propose les moitiés horizontales et verticales, deux tiers, trois ou quatre volets. Glisser un onglet sur un bord montre le placement. Échap annule le glissement. **Alt Z** annule le placement. Le premier clic sur un volet inactif l’active.
+
+### Travailler sur plusieurs écrans
+
+1. Ouvrir les conversations avec **Ctrl/Cmd T**. Sur chaque onglet, utiliser **Alt Maj D**, le clic droit ou le menu **Répartir**. On peut aussi glisser une conversation hors du bureau. Les conversations et le catalogue peuvent rester ouverts simultanément dans des fenêtres distinctes. La flèche sortante signale un onglet détaché. Cliquer sur cet onglet demande à afficher sa fenêtre.
+2. Choisir **Écran et position** dans chaque fenêtre, ou **Alt Espace** (**Alt E** si le système réserve ce raccourci). Cliquer sur l’écran de destination. Ouvrir à nouveau le menu pour choisir une moitié, un quart, une répartition un tiers et deux tiers, ou le centrage. Le clic droit sur l’onglet permet aussi de sélectionner directement un écran.
+3. **Rattacher**, la croix de la fenêtre ou **Alt R** rend cet onglet au bureau, avec ses messages et sa saisie. Dans le bureau, **Alt R** rappelle toutes les fenêtres. Sans fenêtre interactive détachée, il réunit les volets.
+
+Les confirmations restent dans le bureau principal. Le catalogue suit la conversation active du bureau. Une seule demande est traitée à la fois. Un placement ne lance aucune commande produit. Le masquage ferme les fenêtres secondaires. La révocation retire les échanges concernés. Aucun emplacement ni texte de conversation n’est enregistré sur disque par le détachement.
+
+Le choix d’écran utilise les zones de travail de Windows et macOS. Le système peut ajuster les dimensions ou refuser le premier plan. Si un écran disparaît, Relais tente de recentrer les fenêtres devenues inaccessibles. Le rappel collectif reste disponible depuis le bureau.
 
 ## Moteur et limites
 

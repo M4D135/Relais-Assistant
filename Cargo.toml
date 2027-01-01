@@ -17,11 +17,12 @@ sha2 = "0.10"
 windows-sys = {version="0.61", features=["Win32_Graphics_Gdi","Win32_Foundation","Win32_System_IO","Win32_Storage_FileSystem","Win32_Security","Win32_System_Pipes","Win32_System_SystemInformation"]}
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-graphics = {version = "0.23", optional = true}
+objc2-app-kit = {version="0.2.2", features=["NSScreen"], optional=true}
+objc2-foundation = {version="0.2.2", features=["NSArray","NSEnumerator"], optional=true}
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe","dep:core-graphics"]
+desktop = ["dep:eframe","dep:objc2-app-kit","dep:objc2-foundation"]
 
 [profile.dev]
 debug = 0

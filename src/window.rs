@@ -6,6 +6,8 @@ mod overview;
 mod style;
 use style::palette;
 mod screens;
+mod windows;
+use crate::desktop::Tab;
 mod settings;
 use crate::{
     controller::{Assistant, Stage},
@@ -105,6 +107,14 @@ impl Window {
             && (ui.ctx().screen_rect().height() < 900. || ui.available_width() < 575.)
     }
     fn compose(&mut self, ui: &mut egui::Ui) {
+        let index = self.core.desktop.current;
+        if self.core.desktop.floating(Tab::Chat(index)) {
+            self.return_strip(ui, Tab::Chat(index));
+        } else {
+            self.compose_at(ui, index);
+        }
+    }
+    fn compose_at(&mut self, ui: &mut egui::Ui, thread: usize) {
         let compact = self.compact_chat(ui);
         let colors = palette(ui.visuals().dark_mode);
         if !self.core.notice.is_empty() && !self.show_trio(ui.ctx()) {
@@ -115,23 +125,21 @@ impl Window {
                 ui.colored_label(colors.accent, &self.core.notice);
             });
         }
-        let busy = self
-            .core
-            .task
-            .as_ref()
-            .is_some_and(|t| t.thread == self.core.desktop.current);
-        let chat = &mut self.core.chats[self.core.desktop.current];
+        let busy = self.core.task.as_ref().is_some_and(|t| t.thread == thread);
+        let chat = &mut self.core.chats[thread];
         let input = ui.add_enabled(
             !busy,
             egui::TextEdit::multiline(&mut chat.input)
-                .id_salt(("question", self.core.desktop.current, self.core.epoch))
+                .id(egui::Id::new(("question", thread, self.core.epoch)))
                 .margin(egui::Margin::same(if compact { 6 } else { 8 }))
                 .desired_width(f32::INFINITY)
                 .desired_rows(if compact { 1 } else { 2 })
                 .hint_text("Poser une question sur les sources sélectionnées…")
                 .char_limit(1200),
         );
-        let mut send = input.has_focus()
+        let mut send = ui.is_enabled()
+            && self.core.task.is_none()
+            && input.has_focus()
             && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         let mut cancel = false;
         let mut pilot = false;
@@ -146,6 +154,7 @@ impl Window {
                 ui.checkbox(&mut self.use_tools,"Utiliser les commandes").on_hover_text("Les lectures sans paramètre peuvent partir automatiquement. Toute autre transmission est à confirmer.");
             }
             if let Some(t) = &self.core.task {
+                if t.thread != thread {ui.label("Une autre conversation est en cours de traitement.");return;}
                 ui.spinner();
                 ui.label(match &t.stage {
                     Stage::Model(_, Some(_), _) => "Préparation du plan…",
@@ -182,20 +191,30 @@ impl Window {
             );
         } else if clear {
             self.filter.clear();
-            let _ = self.core.clear();
+            let _ = self.core.clear_at(thread);
         } else if pilot {
-            let index = self.core.desktop.current;
-            match self.core.pilot(self.core.chats[index].input.trim().into()) {
-                Ok(()) => self.core.chats[index].input.clear(),
+            match self
+                .core
+                .pilot_at(thread, self.core.chats[thread].input.trim().into())
+            {
+                Ok(()) => self.core.chats[thread].input.clear(),
                 Err(e) => self.core.notice = e.into(),
             }
-        } else if send && let Err(e) = self.core.ask(self.use_tools) {
+        } else if send && let Err(e) = self.core.ask_at(thread, self.use_tools) {
             self.core.notice = e.into()
         }
     }
     fn conversation(&mut self, ui: &mut egui::Ui) {
+        let index = self.core.desktop.current;
+        if self.core.desktop.floating(Tab::Chat(index)) {
+            bureau::preview(ui, &self.core.chats[index]);
+        } else {
+            self.conversation_at(ui, index);
+        }
+    }
+    fn conversation_at(&mut self, ui: &mut egui::Ui, thread: usize) {
         let colors = palette(ui.visuals().dark_mode);
-        let chat = &self.core.chats[self.core.desktop.current];
+        let chat = &self.core.chats[thread];
         let trio = self.show_trio(ui.ctx());
         let compact = self.compact_chat(ui);
         if compact {
@@ -228,7 +247,10 @@ impl Window {
                     [s] => product_name(&s.app),
                     _ => "Commune",
                 });
-                if !chat.sources.is_empty() && ui.button("Commandes").clicked() {
+                if ui.ctx().viewport_id() == egui::ViewportId::ROOT
+                    && !chat.sources.is_empty()
+                    && ui.button("Commandes").clicked()
+                {
                     self.nav.tools = true
                 }
             });
@@ -258,11 +280,16 @@ impl Window {
                         ui.strong(&s.title);
                         ui.label(&s.excerpt);
                         if let Some(catalog) = catalog {
+                            let id = egui::Id::new(("filtre", thread, &s.app, self.core.epoch));
+                            let mut query =
+                                ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
                             ui.add(
-                                egui::TextEdit::singleline(&mut self.filter)
+                                egui::TextEdit::singleline(&mut query)
+                                    .id(id)
                                     .hint_text("Filtrer les commandes…"),
                             );
-                            let filter = self.filter.to_lowercase();
+                            let filter = query.to_lowercase();
+                            ui.data_mut(|d| d.insert_temp(id, query));
                             let available: Vec<_> = catalog
                                 .commands(now())
                                 .filter(|c| {
@@ -307,13 +334,7 @@ impl Window {
             ui.separator();
         }
         let mut suggestion = None;
-        if chat.turns.is_empty()
-            && self
-                .core
-                .task
-                .as_ref()
-                .is_none_or(|t| t.thread != self.core.desktop.current)
-        {
+        if chat.turns.is_empty() && self.core.task.as_ref().is_none_or(|t| t.thread != thread) {
             if !compact {
                 ui.add_space(12.);
             }
@@ -477,13 +498,13 @@ impl Window {
             }
         }
         if let Some(task) = &self.core.task
-            && task.thread == self.core.desktop.current
+            && task.thread == thread
         {
             ui.strong("Vous");
             ui.label(&task.question.question);
         }
         if let Some(text) = suggestion {
-            self.core.chats[self.core.desktop.current].input = text.into()
+            self.core.chats[thread].input = text.into()
         }
     }
 }
@@ -534,8 +555,8 @@ impl Window {
         let active =
             self.nav.engine.is_none() && self.transfer.is_none() && self.form.is_none() && !review;
         if self.nav.masked {
-            self.core.desktop.detached.clear();
-            self.core.desktop.projections.clear();
+            self.core.desktop.recall_all();
+            self.nav.windows = Default::default();
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.);
@@ -553,8 +574,8 @@ impl Window {
             if self.core.piloting() {
                 self.core.cancel("Pilotage arrêté.");
             }
-            self.core.desktop.detached.clear();
-            self.core.desktop.projections.clear();
+            self.core.desktop.recall_all();
+            self.nav.windows = Default::default();
             ctx.request_repaint();
             return;
         }
@@ -623,7 +644,14 @@ impl Window {
                 });
         }
         self.menus(ctx, active);
-        if self.nav.tools {
+        if self.nav.tools && self.core.desktop.floating(Tab::Catalog) {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if !active {
+                    ui.disable()
+                }
+                self.return_strip(ui, Tab::Catalog);
+            });
+        } else if self.nav.tools {
             self.catalog(ctx, active);
         } else if self.show_trio(ctx) {
             egui::CentralPanel::default()
@@ -661,6 +689,11 @@ impl Window {
             self.customize(ctx)
         }
         self.projections(ctx);
+        self.windows(ctx, active);
+        if self.nav.masked {
+            ctx.request_repaint();
+            return;
+        }
         if let Some((index, engine)) = self.nav.engine.take()
             && index == self.core.desktop.current
             && !review

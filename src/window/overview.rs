@@ -139,19 +139,20 @@ fn frame(ui: &mut Ui, area: Rect, i: usize, focus: bool) -> bool {
         p.ink,
     );
     let anchor = area.right_top() + vec2(-18., 17.);
+    let detach_label = if i == 1 {
+        "Détacher dans une fenêtre interactive · Alt Maj D"
+    } else {
+        "Détacher en lecture seule"
+    };
     let detach = ui
         .interact(
             Rect::from_center_size(anchor, vec2(26., 26.)),
             ui.id().with(("detach", i)),
             Sense::click(),
         )
-        .on_hover_text("Détacher en lecture seule");
+        .on_hover_text(detach_label);
     detach.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            "Détacher en lecture seule",
-        )
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), detach_label)
     });
     chrome::icon(
         ui,
@@ -213,7 +214,8 @@ impl Window {
         true
     }
     pub(super) fn show_trio(&self, ctx: &egui::Context) -> bool {
-        self.core.desktop.settings.overview
+        ctx.viewport_id() == egui::ViewportId::ROOT
+            && self.core.desktop.settings.overview
             && self.core.desktop.layout == Layout::Single
             && !self.nav.tools
             && ctx.screen_rect().width() >= 1080.
@@ -232,9 +234,9 @@ impl Window {
             if frame(ui, area, i, focus) {
                 if focus {
                     self.change(match i {
-                        1 => Change::Detach {
-                            index: self.core.desktop.current,
-                        },
+                        1 => Change::Float(crate::desktop::Placement::new(Tab::Chat(
+                            self.core.desktop.current,
+                        ))),
                         _ => Change::Project {
                             panel: if i == 0 {
                                 Panel::Conversations

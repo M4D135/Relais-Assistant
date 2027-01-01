@@ -234,11 +234,18 @@ En mode session, `desktop` décrit les onglets ouverts, les onglets épinglés, 
 {"op":"new","apps":[]}
 {"op":"view","change":{"action":"arrange","layout":"left","index":1}}
 {"op":"view","change":{"action":"pin","index":1}}
+{"op":"view","change":{"action":"float","tab":{"chat":1},"screen":2,"slot":0}}
+{"op":"view","change":{"action":"float","tab":"catalog","screen":2,"slot":1}}
+{"op":"view","change":{"action":"recall","tab":"catalog"}}
+{"op":"view","change":{"action":"recall"}}
 {"op":"desktop"}
 {"op":"view","change":{"action":"undo"}}
 ```
 
 - `select`, `pin`, `close`, `detach` et `attach` prennent un `index` de conversation. Épingler à nouveau libère l’onglet. La fermeture d’un onglet conserve sa conversation dans l’arborescence.
+- `float` détache un onglet interactif ou déplace sa fenêtre. `tab` vaut `{"chat":1}` pour la conversation d’index 1 ou `"catalog"` pour le catalogue. Le champ facultatif `screen` numérote les écrans à partir de 1, principal en premier. Le champ facultatif `slot` va de 0 à 12. Sans écran explicite, le placement se fait sur l’écran courant. La liste `windows` décrit les demandes de la session. La console sans interface ne détecte pas les écrans physiques.
+- Les emplacements 0 à 3 correspondent aux moitiés gauche, droite, haute et basse. Les positions 4 à 7 correspondent aux quarts haut gauche, haut droit, bas gauche et bas droit. Les positions 8 à 11 représentent deux tiers gauche, un tiers droit, un tiers gauche et deux tiers droit. La position 12 centre la fenêtre.
+- `recall` avec `tab` rattache une seule fenêtre. Sans `tab`, la commande rappelle toutes les fenêtres sans changer la disposition des volets. `detach` et `attach` restent réservés aux aperçus en lecture seule.
 - `move` prend un `index` et la position `to` dans la barre à partir de zéro. Les onglets épinglés restent regroupés à gauche.
 - `arrange` reçoit un `index` facultatif et la disposition `layout` parmi `single`, `left`, `right`, `top`, `bottom`, `wide`, `trio` et `grid`. Il faut autant d’onglets ouverts que de volets.
 - `undo` restaure le dernier placement. `merge` réunit les volets et ferme les projections. `back` et `forward` parcourent l’historique de navigation.

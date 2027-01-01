@@ -3,7 +3,7 @@ use super::style::bold;
 use super::*;
 use crate::desktop::{
     Change::{self, *},
-    Layout,
+    Layout, Placement,
 };
 use egui::{Button, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 
@@ -22,14 +22,13 @@ pub(super) struct Navigation {
     pub(super) preset: u8,
     pub(super) grid: super::catalog::Grid,
     placement: bool,
-    outside: Option<usize>,
     pub(super) journal: bool,
     pub(super) engine: Option<(usize, crate::inference::Engine)>,
     pub(super) tools: bool,
     help: bool,
     drag: Option<usize>,
     tab_focus: Option<egui::Id>,
-    position: Option<(usize, egui::Pos2)>,
+    pub(super) windows: super::windows::Windows,
 }
 fn cell(rect: Rect, [x, y, r, b]: [f32; 4]) -> Rect {
     Rect::from_min_max(rect.lerp_inside(vec2(x, y)), rect.lerp_inside(vec2(r, b)))
@@ -114,6 +113,14 @@ impl Window {
         {
             self.core.notice =
                 "Ce placement est indisponible. Vérifiez les onglets ouverts et épinglés.".into();
+        } else if let Float(w) = change {
+            if w.tab == Tab::Catalog {
+                self.nav.tools = false;
+            }
+            if w.screen.is_some() || w.slot.is_some() {
+                self.nav.windows.pending.insert(w.tab, w);
+            }
+            self.nav.windows.focus = Some(w.tab);
         }
     }
     fn placement(&mut self, ui: &mut Ui) {
@@ -188,19 +195,7 @@ impl Window {
             self.change(Detach { index });
             ui.close_menu()
         }
-        ui.menu_button("Détacher sur un écran", |ui| {
-            let origins = super::screens::origins(ui.ctx().pixels_per_point());
-            if origins.is_empty() {
-                ui.label("Position automatique du système");
-            }
-            for (i, p) in origins.into_iter().enumerate() {
-                if ui.button(format!("Écran {}", i + 1)).clicked() {
-                    self.nav.position = Some((index, p + vec2(36., 52.)));
-                    self.change(Detach { index });
-                    ui.close_menu();
-                }
-            }
-        });
+        self.window_menu(ui, self.active_tab());
     }
     fn tabs(&mut self, ui: &mut Ui) {
         let colors = palette(ui.visuals().dark_mode);
@@ -222,13 +217,26 @@ impl Window {
                     struct CatalogTab;
                     for to in 0..=desktop.tabs.len() {
                         if to == desktop.settings.catalog_slot.min(desktop.tabs.len()) {
-                            let tab =
-                                chrome::tab(ui, Icon::Box, "Catalogue", self.nav.tools, false);
+                            let open = desktop.floating(Tab::Catalog);
+                            let tab = chrome::tab(
+                                ui,
+                                if open { Icon::External } else { Icon::Box },
+                                "Catalogue",
+                                self.nav.tools,
+                                false,
+                            );
+                            tab.context_menu(|ui| {
+                                if let Some(cmd) = windows::menu(ui, Tab::Catalog, open) {
+                                    action = Some(cmd);
+                                }
+                            });
                             tab.dnd_set_drag_payload(CatalogTab);
                             if quick.is_some_and(|(a, _)| tab.interact_rect.contains(a)) {
                                 from_tab = Some(None)
                             }
-                            if tab.clicked() {
+                            if tab.clicked() && open {
+                                self.nav.windows.focus = Some(Tab::Catalog);
+                            } else if tab.clicked() {
                                 self.nav.tools = true
                             }
                         }
@@ -258,7 +266,11 @@ impl Window {
                             .push_id(index, |ui| {
                                 chrome::tab(
                                     ui,
-                                    Icon::Chat,
+                                    if desktop.floating(Tab::Chat(index)) {
+                                        Icon::External
+                                    } else {
+                                        Icon::Chat
+                                    },
                                     &title,
                                     !self.nav.tools && desktop.current == index,
                                     pinned,
@@ -296,6 +308,9 @@ impl Window {
                         }
                         if response.clicked() {
                             response.request_focus();
+                            if desktop.floating(Tab::Chat(index)) {
+                                self.nav.windows.focus = Some(Tab::Chat(index));
+                            }
                             action = Some(Select { index })
                         }
                         if response.middle_clicked() && !pinned {
@@ -318,6 +333,10 @@ impl Window {
                             }
                         }
                         response.context_menu(|ui| {
+                            let tab = Tab::Chat(index);
+                            if let Some(cmd) = windows::menu(ui, tab, desktop.floating(tab)) {
+                                action = Some(cmd);
+                            }
                             for (title, cmd, enabled) in [
                                 (
                                     if pinned { "Désépingler" } else { "Épingler" },
@@ -378,7 +397,9 @@ impl Window {
         if key(Modifiers::ALT, Key::P) {
             self.nav.settings = true
         }
-        if key(Modifiers::ALT, Key::D) {
+        if key(Modifiers::ALT | Modifiers::SHIFT, Key::D) {
+            self.change(Float(Placement::new(self.active_tab())));
+        } else if key(Modifiers::ALT, Key::D) {
             self.change(Detach { index })
         }
         if key(Modifiers::ALT, Key::M) {
@@ -388,7 +409,11 @@ impl Window {
             self.change(Undo {})
         }
         if key(Modifiers::ALT, Key::R) {
-            self.change(Merge {})
+            self.change(if self.core.desktop.windows.is_empty() {
+                Merge {}
+            } else {
+                Recall { tab: None }
+            })
         }
         let focused = ctx.memory(|m| m.focused());
         let tab = focused.is_some() && focused == self.nav.tab_focus;
@@ -424,7 +449,6 @@ impl Window {
         }
         if key(Modifiers::NONE, Key::Escape) {
             self.nav.drag = None;
-            self.nav.outside = None;
             self.nav.placement = false;
             self.nav.help = false;
             self.nav.journal = false;
@@ -843,6 +867,7 @@ impl Window {
                             self.nav.collapsed = !self.nav.collapsed;
                             ui.close_menu()
                         }
+                        self.window_menu(ui, self.active_tab());
                         if ui.button("Détacher en lecture seule   Alt D").clicked() {
                             self.change(Detach { index });
                             ui.close_menu()
@@ -1061,7 +1086,7 @@ impl Window {
                         .is_none_or(|p| !i.screen_rect().contains(p))
                 })
             {
-                self.nav.outside = Some(index);
+                self.change(Float(Placement::new(Tab::Chat(index))));
             }
             if release || !ui.input(|i| i.pointer.any_down()) {
                 self.nav.drag = None
@@ -1070,19 +1095,6 @@ impl Window {
     }
     pub(super) fn panels(&mut self, ctx: &egui::Context, active: bool) {
         if active {
-            if let Some(index) = self.nav.outside {
-                egui::Window::new("Détacher la conversation ?")
-                    .collapsible(false)
-                    .show(ctx, |ui| {
-                        if ui.button("Détacher en lecture seule   Alt D").clicked() {
-                            self.change(Detach { index });
-                            self.nav.outside = None
-                        }
-                        if ui.button("Annuler").clicked() {
-                            self.nav.outside = None
-                        }
-                    });
-            }
             if self.nav.placement {
                 let mut keep = true;
                 egui::Window::new("Répartir")
@@ -1137,6 +1149,8 @@ impl Window {
                 ui.label("Ctrl/Cmd T · Nouvelle conversation    Ctrl Tab · Onglet suivant");
                 ui.label("Flèches, Début et Fin · Navigation    Alt + flèches · Déplacer");
                 ui.label("Alt M · Répartir    Alt Z · Annuler le placement    Alt R · Réunir");
+                ui.label("Alt Maj D · Fenêtre interactive    Alt D · Aperçu en lecture seule");
+                ui.label("Alt Espace · Écran et position    Alt R · Rattacher ici ou tout rappeler depuis le bureau");
                 ui.label("Ctrl/Cmd Entrée · Demander");
                 ui.label("Clic droit sur un onglet pour l’épingler ou le détacher. Glissez-le sur un autre onglet pour le déplacer ou sur un bord pour répartir les conversations. Échap annule le glissement.");
             });
@@ -1145,7 +1159,6 @@ impl Window {
             let title = format!("Relais · Conversation {} · Lecture seule", index + 1);
             let mut close = false;
             let chat = &self.core.chats[index];
-            let position = self.nav.position.filter(|(i, _)| *i == index);
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of(("projection", index)),
                 egui::ViewportBuilder::default()
@@ -1168,24 +1181,18 @@ impl Window {
                         egui::Window::new(&title).open(&mut open).show(ctx, show);
                         close |= !open;
                     } else {
-                        if let Some((_, pos)) = position {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
-                        }
                         egui::CentralPanel::default().show(ctx, show);
                         close |= ctx.input(|i| i.viewport().close_requested());
                     }
                 },
             );
-            if position.is_some() {
-                self.nav.position = None
-            }
             if close {
                 self.change(Attach { index })
             }
         }
     }
 }
-fn preview(ui: &mut Ui, chat: &Conversation) {
+pub(super) fn preview(ui: &mut Ui, chat: &Conversation) {
     for s in &chat.sources {
         ui.strong(format!("{} · {}", product_name(&s.app), s.title));
         ui.label(&s.excerpt);

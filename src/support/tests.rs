@@ -521,3 +521,29 @@ fn requester_cannot_be_routed_to_another_action_or_a_different_ticket() {
     );
     assert!(Offer::build(&q, &[], &core.links).unwrap().is_none());
 }
+
+#[test]
+fn detached_chat_uses_its_own_scope_even_after_switching_tabs() {
+    use crate::desktop::{Change, Placement, Tab};
+    let (mut core, wapt, glpi) = pair("read", "text");
+    core.selected = vec!["WAPT".into()];
+    core.new_chat();
+    core.chats[1].input = "Résume le parc WAPT".into();
+    core.desktop
+        .apply(Change::Float(Placement::new(Tab::Chat(1))), 2)
+        .unwrap();
+    core.desktop.select(0);
+    core.chats[0].input = "Brouillon du bureau".into();
+    core.ask_at(1, true).unwrap();
+    core.poll();
+    let call = wapt.called();
+    assert_eq!(call.name, SUMMARY);
+    core.desktop.apply(Change::Recall { tab: None }, 2).unwrap();
+    wapt.reply(&call, true, json!({"total":4,"error":1}));
+    core.poll();
+    assert!(glpi.calls.try_recv().is_err());
+    assert_eq!(core.desktop.current, 0);
+    assert_eq!(core.chats[0].input, "Brouillon du bureau");
+    assert!(core.chats[0].turns.is_empty());
+    assert_eq!(core.chats[1].turns.len(), 1);
+}
