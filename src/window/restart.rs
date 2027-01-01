@@ -67,14 +67,29 @@ fn topology(screens: &[Screen]) -> Vec<Area> {
     screens.iter().map(|s| area(s.work)).collect()
 }
 
+// Le Dock peut faire varier la zone utile de quelques points au démarrage.
+fn same_area(a: Area, b: Area) -> bool {
+    a.into_iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 4)
+}
+fn same_setup(a: &[Area], b: &[Area]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| same_area(x, y))
+}
+
 impl Position {
     fn destination(self, old: &[Area], screens: &[Screen], scale: f32) -> Rect {
         let [x, y, w, h] = self.bounds;
         let [sx, sy, sw, sh] = old[self.screen];
-        let exact = screens.iter().find(|s| area(s.work) == old[self.screen]);
-        let target = exact.or_else(|| (old.len() == screens.len()).then(|| &screens[self.screen]));
+        let matching = screens
+            .iter()
+            .find(|s| same_area(area(s.work), old[self.screen]));
+        let target =
+            matching.or_else(|| (old.len() == screens.len()).then(|| &screens[self.screen]));
         let work = target.unwrap_or(&screens[0]).work;
-        let ratio = work.size() / vec2(sw as f32, sh as f32);
+        let ratio = if matching.is_some() {
+            egui::Vec2::splat(1.)
+        } else {
+            work.size() / vec2(sw as f32, sh as f32)
+        };
         let minimum = match self.owner {
             Owner::Desk => vec2(700., 480.),
             Owner::Interactive(_) => vec2(300., 195.),
@@ -84,7 +99,7 @@ impl Position {
         let original =
             Rect::from_min_size(egui::pos2(x as f32, y as f32), vec2(w as f32, h as f32));
         if original.size().min(minimum) == minimum
-            && old == topology(screens)
+            && same_setup(old, &topology(screens))
             && !work.contains_rect(original)
             && screens.iter().any(|s| s.work.contains(original.min))
             && screens.iter().any(|s| s.work.contains(original.max))
@@ -202,11 +217,12 @@ impl File {
         let current = topology(screens);
         self.profiles
             .iter()
-            .find(|p| p.screens == current)
+            .find(|p| same_setup(&p.screens, &current))
             .or_else(|| self.profiles.first())
     }
     fn remember(&mut self, workspace: Workspace) {
-        self.profiles.retain(|p| p.screens != workspace.screens);
+        self.profiles
+            .retain(|p| !same_setup(&p.screens, &workspace.screens));
         self.profiles.insert(0, workspace);
         self.profiles.truncate(4);
     }
@@ -280,9 +296,11 @@ impl Memory {
         if time >= self.refresh {
             let fresh = screens::list();
             if !fresh.is_empty() && fresh != self.screens {
-                self.changed = true;
+                self.changed = !same_setup(&topology(&fresh), &topology(&self.screens));
                 self.screens = fresh;
-                self.restoring.clear();
+                if self.changed {
+                    self.restoring.clear();
+                }
             }
             self.refresh = time + 1.;
         }
@@ -540,6 +558,39 @@ mod tests {
         assert!((fallback.center() - only[0].work.center()).length() < 1.);
         let small = [screen(0., 0., 600., 400.)];
         assert_eq!(desk().destination(&old, &small, 2.), small[0].work);
+    }
+    #[test]
+    fn small_work_area_changes_keep_the_profile_and_window_size() {
+        let first = screen(0., 35., 1710., 989.);
+        let second = screen(-1710., 35., 1710., 989.);
+        let current = [screen(0., 35., 1710., 991.)];
+        for old in [topology(&[first]), topology(&[first, second])] {
+            assert_eq!(area(desk().destination(&old, &current, 1.)), desk().bounds);
+        }
+        let edge = Position {
+            bounds: [20, 306, 900, 720],
+            ..desk()
+        };
+        assert_eq!(
+            area(edge.destination(&topology(&current), &[first], 1.)),
+            [20, 304, 900, 720]
+        );
+        let mut memory = Memory {
+            screens: vec![first],
+            ..Default::default()
+        };
+        memory.observed.insert(Owner::Desk, desk());
+        let mut file = File::default();
+        let mut profile = memory.capture(&Desktop::default(), false).unwrap();
+        file.remember(profile.clone());
+        profile.screens.push(area(second.work));
+        file.remember(profile.clone());
+        let mut single = file.choose(&current).unwrap().clone();
+        assert_eq!(single.screens, topology(&[first]));
+        single.screens = topology(&current);
+        file.remember(single);
+        assert_eq!(file.profiles.len(), 2);
+        assert_eq!(file.choose(&[first, second]), Some(&profile));
     }
     #[test]
     fn separate_layouts_preserve_only_presentation_and_reject_bad_targets() {
