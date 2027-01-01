@@ -20,7 +20,7 @@ pub const SLOTS: [&str; 13] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
     pub work: Rect,
-    primary: bool,
+    pub(super) primary: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -97,22 +97,28 @@ pub fn list() -> Vec<Screen> {
     screens.sort_by_key(|s| (!s.primary, s.work.left() as i32, s.work.top() as i32));
     screens
 }
-fn scale(ctx: &Context) -> f32 {
+pub(super) fn scale(ctx: &Context) -> f32 {
     if cfg!(target_os = "macos") {
         ctx.zoom_factor()
     } else {
         ctx.pixels_per_point()
     }
 }
-fn outer(ctx: &Context) -> Option<Rect> {
+pub(super) fn outer(ctx: &Context) -> Option<Rect> {
     ctx.input(|i| i.viewport().outer_rect)
         .map(|r| r * scale(ctx))
 }
 pub fn current(ctx: &Context, list: &[Screen]) -> usize {
     let Some(rect) = outer(ctx) else { return 0 };
+    monitor(rect, list)
+}
+pub(super) fn monitor(rect: Rect, list: &[Screen]) -> usize {
     list.iter()
         .enumerate()
-        .max_by_key(|(_, s)| s.work.intersect(rect).area().max(0.) as u64)
+        .max_by_key(|(_, s)| {
+            let r = s.work.intersect(rect);
+            if r.is_positive() { r.area() as u64 } else { 0 }
+        })
         .map_or(0, |(i, _)| i)
 }
 impl Screen {
@@ -181,6 +187,9 @@ impl Move {
             rect: screen.target(slot, size, vec2(320., 240.) * scale(ctx)),
             attempts: 0,
         }
+    }
+    pub(super) fn restore(rect: Rect) -> Self {
+        Self { rect, attempts: 0 }
     }
     pub fn apply(&mut self, ctx: &Context) -> bool {
         let factor = scale(ctx);

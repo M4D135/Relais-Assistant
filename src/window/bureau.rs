@@ -29,6 +29,7 @@ pub(super) struct Navigation {
     drag: Option<usize>,
     tab_focus: Option<egui::Id>,
     pub(super) windows: super::windows::Windows,
+    pub(super) restart: super::restart::Memory,
 }
 fn cell(rect: Rect, [x, y, r, b]: [f32; 4]) -> Rect {
     Rect::from_min_max(rect.lerp_inside(vec2(x, y)), rect.lerp_inside(vec2(r, b)))
@@ -1181,6 +1182,7 @@ impl Window {
                         egui::Window::new(&title).open(&mut open).show(ctx, show);
                         close |= !open;
                     } else {
+                        self.nav.restart.track(ctx, restart::Owner::Preview(index));
                         egui::CentralPanel::default().show(ctx, show);
                         close |= ctx.input(|i| i.viewport().close_requested());
                     }

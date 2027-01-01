@@ -142,17 +142,22 @@ impl Preferences {
     fn write(self, path: PathBuf) -> Result<()> {
         Self::read(&path)?;
         let bytes = serde_json::to_vec_pretty(&self.checked()?).map_err(|_| INVALID)?;
-        let temp = path.with_file_name(format!(".affichage-{}.tmp", std::process::id()));
-        let mut file = fs::File::create_new(&temp)
-            .map_err(|_| "Impossible de créer les préférences dans le dossier du programme.")?;
-        let write = file.write_all(&bytes).and_then(|_| file.sync_all());
-        drop(file);
-        if write.and_then(|_| fs::rename(&temp, &path)).is_err() {
-            let _ = fs::remove_file(temp);
-            return Err("Impossible d’enregistrer la disposition.");
-        }
-        Ok(())
+        replace(&path, &bytes)
     }
+}
+
+/// Écrire dans le même dossier puis remplacer la version précédente en une opération.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temp = path.with_file_name(format!(".affichage-{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&temp)
+        .map_err(|_| "Impossible de créer le fichier de préférences.")?;
+    let write = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if write.and_then(|_| fs::rename(&temp, path)).is_err() {
+        let _ = fs::remove_file(temp);
+        return Err("Impossible d’enregistrer la disposition.");
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

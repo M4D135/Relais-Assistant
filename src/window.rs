@@ -5,6 +5,7 @@ mod navigation;
 mod overview;
 mod style;
 use style::palette;
+mod restart;
 mod screens;
 mod windows;
 use crate::desktop::Tab;
@@ -64,14 +65,20 @@ pub fn run(parent: bool) -> eframe::Result {
             if parent {
                 core.parent()
             }
-            Ok(Box::new(Window {
+            let mut app = Window {
                 core,
                 nav: Default::default(),
                 transfer: None,
                 use_tools: true,
                 filter: String::new(),
                 form: None,
-            }))
+            };
+            if let Some(path) = restart::path()
+                && let Err(e) = app.reopen(path, screens::scale(&cc.egui_ctx))
+            {
+                app.core.notice = e.into();
+            }
+            Ok(Box::new(app))
         }),
     )
 }
@@ -333,6 +340,7 @@ impl Window {
         if !compact {
             ui.separator();
         }
+        let mut reuse = false;
         let mut suggestion = None;
         if chat.turns.is_empty() && self.core.task.as_ref().is_none_or(|t| t.thread != thread) {
             if !compact {
@@ -345,7 +353,10 @@ impl Window {
                     if self.core.selected.is_empty(){
                         ui.label("Liez WAPT ou GLPI Pilot dans Applications. Vous choisissez ensuite les sources de la conversation.");
                     }else{
-                        ui.label("Les applications cochées seront disponibles dans une nouvelle conversation.");
+                        let names=self.core.selected.iter().map(|s|product_name(s)).collect::<Vec<_>>().join(" · ");
+                        ui.label(names);
+                        reuse=ui.add_enabled(chat.input.is_empty() && self.core.task.is_none() && chat.engine.adapter().is_none(),
+                            egui::Button::new("Associer les sources cochées à cet onglet")).on_disabled_hover_text("Utilisez un onglet vide avec le moteur local, hors traitement.").clicked();
                     }
                 });
             } else if !self.show_trio(ui.ctx()) {
@@ -503,6 +514,12 @@ impl Window {
             ui.strong("Vous");
             ui.label(&task.question.question);
         }
+        if reuse {
+            let apps = self.core.selected.clone();
+            if let Err(e) = self.core.fill_blank(thread, &apps) {
+                self.core.notice = e.into();
+            }
+        }
         if let Some(text) = suggestion {
             self.core.chats[thread].input = text.into()
         }
@@ -510,7 +527,12 @@ impl Window {
 }
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.nav.restart.begin(ctx);
         self.render(ctx);
+        self.remember(ctx);
+    }
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.nav.restart.finish();
     }
 }
 impl Window {

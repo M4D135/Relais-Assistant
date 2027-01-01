@@ -67,6 +67,8 @@ impl Window {
             ui.visuals_mut().slider_trailing_fill=true;
             ui.visuals_mut().selection.bg_fill=p.accent;
             ui.visuals_mut().selection.stroke.color=p.panel;
+            self.nav.restart.controls(ui,&mut self.nav.feedback);
+            ui.separator();
             ui.horizontal(|ui|{
                 ui.strong("Thème");
                 ui.selectable_value(&mut settings.theme,Theme::System,"Système");
@@ -112,7 +114,7 @@ impl Window {
                 if ui.button("Appliquer").clicked(){action=Some(Change::LoadPreset{slot})}
             });
             ui.separator();
-            ui.strong("Présentation au démarrage");
+            ui.strong("Réglages visuels par défaut");
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Enregistrer").clicked(){action=Some(Change::Save{})}
                 if ui.button("Recharger").clicked(){action=Some(Change::Restore{})}

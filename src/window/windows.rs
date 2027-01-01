@@ -172,6 +172,9 @@ impl Window {
                 if close || mask {
                     return;
                 }
+                self.nav
+                    .restart
+                    .track(child, restart::Owner::Interactive(tab));
                 if focus == Some(tab) {
                     bring_back(child, id(tab));
                 }

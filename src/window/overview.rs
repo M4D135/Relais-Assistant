@@ -992,6 +992,7 @@ impl Window {
                         egui::Window::new(title).open(&mut open).show(ctx, show);
                         attach |= !open;
                     } else {
+                        self.nav.restart.track(ctx, restart::Owner::Panel(panel));
                         egui::CentralPanel::default().show(ctx, &mut show);
                         attach |= ctx.input(|i| i.viewport().close_requested());
                     }

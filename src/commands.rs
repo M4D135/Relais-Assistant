@@ -41,6 +41,10 @@ pub enum Request {
     New {
         apps: Vec<String>,
     },
+    UseSources {
+        index: usize,
+        apps: Vec<String>,
+    },
     Chats {
         #[serde(default)]
         offset: usize,
@@ -105,7 +109,7 @@ pub fn help() -> Value {
         "entrée":"run et session lisent une requête JSON par ligne sur stdin. run ouvre les produits des commandes catalog, call et plan. Les confirmations nécessitent session.",
         "opérations":[
             "help","products","link app [catalog]","links","source app","catalog app [offset]","unlink app",
-            "new apps","chats [offset]","select index","turn index [part]","clear","ask question tools",
+            "new apps","use_sources index apps","chats [offset]","select index","turn index [part]","clear","ask question tools",
             "pilot question","pilot_plan steps","choose id index","engine mode confirmed","desktop","view change","journal [offset]","call app name args","plan steps","status","wait","approve id","cancel","draft app text confirmed","quit"
         ],
         "session":[{"op":"link","app":"Exemple","catalog":true},{"op":"new","apps":["Exemple"]},
@@ -249,6 +253,7 @@ impl Assistant {
                 }
                 return Ok(json!({"app":app,"commands":commands,"next":next}));
             }
+            UseSources { index, apps } => self.fill_blank(index, &apps)?,
             New { apps } => {
                 if apps.len() > 8 {
                     return Err(INVALID);

@@ -271,3 +271,17 @@ La commande `desktop` décrit les préférences dans `settings`. L’action `cus
 - `theme` accepte `system`, `light` et `dark`. `sidebar_right` et `collapsed` sont des booléens. `sidebar_width` va de 160 à 440, `row_height` de 24 à 56, `tab_length` de 12 à 60. `catalog_slot` indique la position de l’onglet Catalogue à partir de zéro, limitée au nombre d’onglets visibles lors du rendu.
 - Les réglages sont conservés dans `affichage.json` à côté de l’exécutable. Les commandes de session ne restaurent le fichier que sur demande. La fenêtre le lit à l’ouverture. Aucun état de conversation ou d’autorisation dans ce fichier.
 - `save_preset` et `load_preset` écrivent et lisent une présentation locale numérotée de 1 à 3 dans `affichage-1.json` à `affichage-3.json`. Une lecture sans sauvegarde échoue et préserve le bureau actuel. Ces emplacements sont indépendants du réglage au démarrage.
+
+### Reprise graphique locale
+
+La fenêtre native effectue une sauvegarde après stabilisation du bureau et à la fermeture normale si une modification reste en attente. `fenetres-v1.json` est propre à l’utilisateur, dans le sous-dossier `Relais-Assistant` de `LOCALAPPDATA` sous Windows ou de `Library/Application Support` sous macOS. Les processus en console n’y écrivent pas. L’écriture se fait par remplacement après validation. Un fichier mal formé est conservé sans être appliqué.
+
+Le fichier contient jusqu’à quatre configurations identifiées par les rectangles des zones de travail, sans identifiant matériel. Chaque configuration comporte des indices d’onglets, des réglages de présentation et les rectangles des fenêtres. La reprise est bornée à 65 fenêtres avec le bureau principal, 64 écrans et 4 096 emplacements de conversation. Les positions trop grandes sont ajustées à l’espace disponible. Aucune reprise de canal, d’identité ou de saisie.
+
+Après une liaison autorisée, la commande suivante associe à l’onglet vide désigné une source déjà disponible dans cette session. Elle conserve le placement et ne change pas l’onglet actif.
+
+```json
+{"op":"use_sources","index":0,"apps":["Exemple"]}
+```
+
+La commande accepte jusqu’à huit sources distinctes et vivantes. Une source inconnue, une saisie, un historique, une liaison existante dans l’onglet, un moteur privé ou une tâche en cours empêchent le remplacement. Une erreur laisse l’onglet intact.

@@ -264,7 +264,11 @@ impl Assistant {
                 );
                 self.selected.push(link.source.app.clone());
                 self.links.push(link);
-                if w.expected.is_none() {
+                if w.expected.is_none()
+                    && self
+                        .fill_blank(self.desktop.current, &self.selected.clone())
+                        .is_err()
+                {
                     self.new_chat()
                 }
             } else {
@@ -358,6 +362,35 @@ impl Assistant {
         });
         self.outcome = Ok(Some((task.thread, chat.turns.len() - 1)));
         self.task = None;
+    }
+    /// N’associer que des liaisons vivantes à un onglet réellement vierge.
+    pub(crate) fn fill_blank(&mut self, index: usize, apps: &[String]) -> Result<()> {
+        let chat = self.chats.get_mut(index).ok_or(INVALID)?;
+        if !self.desktop.tabs.contains(&index)
+            || apps.is_empty()
+            || apps.len() > 8
+            || !chat.sources.is_empty()
+            || !chat.input.is_empty()
+            || !chat.turns.is_empty()
+            || self.task.is_some()
+            || chat.engine.adapter().is_some()
+        {
+            return Err("Choisissez un onglet vide avec le moteur local.");
+        }
+        let mut sources = vec![];
+        for (i, app) in apps.iter().enumerate() {
+            if apps[..i].contains(app) {
+                return Err(INVALID);
+            }
+            let source = self
+                .links
+                .iter()
+                .find(|l| &l.source.app == app && l.live(now()))
+                .ok_or(STALE)?;
+            sources.push(source.source.clone());
+        }
+        chat.sources = sources;
+        Ok(())
     }
     pub(crate) fn new_chat(&mut self) {
         let mut sources = vec![];
@@ -631,6 +664,32 @@ mod tests {
     use crate::commands::Request;
     use serde_json::json;
 
+    #[test]
+    fn reuse_blank_tab_requires_current_authorized_links() {
+        let (mut core, tx, rx) = fixture();
+        core.selected.clear();
+        core.new_chat();
+        core.desktop.select(0);
+        let bind = || Request::UseSources {
+            index: 1,
+            apps: vec!["Demo".into()],
+        };
+        assert!(
+            core.fill_blank(1, &["Demo".into(), "absent".into()])
+                .is_err()
+        );
+        assert!(core.chats[1].sources.is_empty());
+        core.chats[1].input = "En cours".into();
+        assert!(core.request(bind()).is_err());
+        core.chats[1].input.clear();
+        core.request(bind()).unwrap();
+        assert_eq!(core.desktop.current, 0);
+        assert_eq!(core.chats[1].sources, core.chats[0].sources);
+        assert!(core.request(bind()).is_err());
+        tx.send(Event::Revoke { v: 1 }).unwrap();
+        assert!(core.request(bind()).is_err());
+        assert!(core.chats[1].sources.is_empty() && rx.try_recv().is_err());
+    }
     #[test]
     fn model_sees_only_permitted_metadata_and_cannot_dispatch_text() {
         let (mut core, _tx, rx) = fixture();

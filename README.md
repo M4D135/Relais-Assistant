@@ -66,10 +66,18 @@ Sur un écran d’au moins 1 080 × 730 points, le **Trio assistance** réunit l
 - Glisser un onglet, y compris **Catalogue**, pour le déplacer. Glisser la barre de titre d’un volet sur un autre pour les permuter. Avec le titre sélectionné, Alt et les flèches permutent les volets. Le seuil de glissement est de 7 points. Déplacer les séparateurs ou les sélectionner puis utiliser les flèches pour changer les proportions. Maj accélère le déplacement. Début ou un double clic recentre la séparation.
 - L’icône du titre de l’échange détache la conversation dans une fenêtre interactive. **Alt D** garde un aperçu en lecture seule. La liste et le catalogue suivent les filtres de la session. **Pleine largeur** privilégie l’échange et **Répartir** permet aussi de placer plusieurs chats côte à côte.
 - Ouvrir **Affichage → Personnaliser le bureau** avec **Alt P** pour modifier le thème, le côté et la largeur de la navigation (160 à 440 points), la longueur des titres, la hauteur des lignes (24 à 56 points) et l’ordre ou la visibilité des colonnes. Le sujet et le nom de commande restent visibles pour identifier la cible.
-- Choisir une des trois **Présentations locales** puis **Mémoriser** pour y conserver les réglages visuels. **Appliquer** rappelle le numéro choisi sans modifier le démarrage.
-- **Enregistrer** conserve les réglages de présentation dans `affichage.json` à côté du programme. La fenêtre les charge au démarrage. **Recharger** annule les réglages non enregistrés. Pour revenir durablement à la configuration initiale, choisir **Par défaut** puis **Enregistrer**.
+- Choisir une des trois **Présentations locales** puis **Mémoriser** pour y conserver les réglages visuels. **Appliquer** utilise les réglages choisis dans le bureau courant.
+- **Enregistrer** conserve les réglages visuels par défaut dans `affichage.json` à côté du programme si le dossier autorise l’écriture. **Recharger** relit ces réglages. Une disposition mémorisée pour les écrans est prioritaire au lancement.
 
-Les onglets de conversations, les lots, le texte des recherches, les identités, le choix du moteur et les messages ne sont pas enregistrés. Le fichier est local au dossier de l’application et nécessite un droit d’écriture pour l’enregistrement.
+### Retrouver ses fenêtres au lancement
+
+La fenêtre principale, les conversations détachées, le catalogue et les aperçus retrouvent leur écran et leur taille, même après un redimensionnement libre. Laisser ces fenêtres ouvertes et quitter depuis la fenêtre principale. Les fenêtres réduites reviennent visibles. Une fenêtre agrandie retrouve son état agrandi.
+
+Dans **Alt P → Fenêtres au prochain lancement**, l’actualisation automatique est activée au départ. Pour figer un bureau, désactiver cette option puis cliquer sur **Mémoriser maintenant**. **Oublier les dispositions** efface les quatre dernières configurations d’écrans et suspend l’actualisation automatique. Les trois présentations de style restent disponibles.
+
+Chaque disposition conserve aussi les réglages visuels, les volets, l’ordre des onglets, les épingles et l’onglet actif. Relais reconnaît les configurations par la géométrie des zones de travail. Avec un nouvel ensemble d’écrans, il adapte les positions et replace sur l’écran principal les fenêtres sans destination. Les données restent locales au compte du système.
+
+Les conversations rouvrent vides. Aucun message, brouillon, filtre de recherche, compte, droit, moteur privé ou contenu des produits n’est enregistré. Après autorisation dans les applications, cliquer sur **Associer les sources cochées à cet onglet** pour réutiliser une fenêtre vide.
 
 ### Bureau et raccourcis
 
@@ -85,7 +93,7 @@ La colonne gauche regroupe les conversations par source. Le bouton de navigation
 2. Choisir **Écran et position** dans chaque fenêtre, ou **Alt Espace** (**Alt E** si le système réserve ce raccourci). Cliquer sur l’écran de destination. Ouvrir à nouveau le menu pour choisir une moitié, un quart, une répartition un tiers et deux tiers, ou le centrage. Le clic droit sur l’onglet permet aussi de sélectionner directement un écran.
 3. **Rattacher**, la croix de la fenêtre ou **Alt R** rend cet onglet au bureau, avec ses messages et sa saisie. Dans le bureau, **Alt R** rappelle toutes les fenêtres. Sans fenêtre interactive détachée, il réunit les volets.
 
-Les confirmations restent dans le bureau principal. Le catalogue suit la conversation active du bureau. Une seule demande est traitée à la fois. Un placement ne lance aucune commande produit. Le masquage ferme les fenêtres secondaires. La révocation retire les échanges concernés. Aucun emplacement ni texte de conversation n’est enregistré sur disque par le détachement.
+Les confirmations restent dans le bureau principal. Le catalogue suit la conversation active du bureau. Une seule demande est traitée à la fois. Un placement ne lance aucune commande produit. Le masquage ferme les fenêtres secondaires. La révocation retire les échanges concernés. Le masquage ne remplace pas la disposition mémorisée par un bureau vide.
 
 Le choix d’écran utilise les zones de travail de Windows et macOS. Le système peut ajuster les dimensions ou refuser le premier plan. Si un écran disparaît, Relais tente de recentrer les fenêtres devenues inaccessibles. Le rappel collectif reste disponible depuis le bureau.
 
