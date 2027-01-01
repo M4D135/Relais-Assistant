@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Help {},
+    Desktop {},
+    View {
+        change: crate::desktop::Change,
+    },
     Products {},
     Link {
         app: String,
@@ -82,7 +86,7 @@ pub fn help() -> Value {
         "opérations":[
             "help","products","link app [catalog]","links","source app","catalog app [offset]","unlink app",
             "new apps","chats [offset]","select index","turn index [part]","clear","ask question tools",
-            "journal [offset]","call app name args","plan steps","status","wait","approve id","cancel","draft app text confirmed","quit"
+            "desktop","view change","journal [offset]","call app name args","plan steps","status","wait","approve id","cancel","draft app text confirmed","quit"
         ],
         "session":[{"op":"link","app":"Exemple","catalog":true},{"op":"new","apps":["Exemple"]},
             {"op":"call","app":"Exemple","name":"inventory.count","args":{}},{"op":"wait"}],
@@ -171,6 +175,11 @@ impl Assistant {
         use Request::*;
         match request {
             Help {} => return Ok(help()),
+            Desktop {} => return Ok(json!(self.desktop)),
+            View { change } => {
+                self.desktop.apply(change, self.chats.len())?;
+                return Ok(json!(self.desktop));
+            }
             Journal { offset } => {
                 return Ok(
                     json!({"total":self.journal.entries.len(),"entries":self.journal.entries.iter().skip(offset).take(32).collect::<Vec<_>>()}),
@@ -226,7 +235,7 @@ impl Assistant {
             }
             Chats { offset } => {
                 return Ok(
-                    json!({"current":self.current,"total":self.chats.len(),"chats":self.chats.iter().enumerate().skip(offset).take(25).map(|(i,c)|
+                    json!({"current":self.desktop.current,"total":self.chats.len(),"chats":self.chats.iter().enumerate().skip(offset).take(25).map(|(i,c)|
                 json!({"index":i,"turns":c.turns.len(),"apps":c.sources.iter().map(|s|&s.app).collect::<Vec<_>>()})
             ).collect::<Vec<_>>()}),
                 );
@@ -235,15 +244,15 @@ impl Assistant {
                 if index >= self.chats.len() {
                     return Err(INVALID);
                 }
-                self.current = index
+                self.desktop.select(index)
             }
-            Turn { index, part } => return self.turn(self.current, index, part),
+            Turn { index, part } => return self.turn(self.desktop.current, index, part),
             Clear {} => self.clear()?,
             Ask { question, tools } => {
                 if self.task.is_some() || !valid(&question, 1200) {
                     return Err(INVALID);
                 }
-                self.chats[self.current].input = question;
+                self.chats[self.desktop.current].input = question;
                 self.ask(tools)?;
                 return self.status();
             }
@@ -291,7 +300,7 @@ impl Assistant {
             },
             Quit {} => return Ok(json!({"state":"closed"})),
         }
-        Ok(json!({"current":self.current}))
+        Ok(json!({"current":self.desktop.current}))
     }
     /// One-shot calls never grant approval. Only explicitly named connectors may be launched.
     pub fn once(&mut self, request: Request) -> Result<Value> {
@@ -331,6 +340,7 @@ pub fn console(line: &[u8]) -> Result<Request> {
     use Request::*;
     Ok(match s.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["help"] => Help {},
+        ["desktop"] => Desktop {},
         ["products"] => Products {},
         ["links"] => Links {},
         ["link", app] => Link {

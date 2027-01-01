@@ -64,6 +64,7 @@ pub mod link;
 
 pub mod commands;
 pub mod controller;
+pub mod desktop;
 pub mod journal;
 #[cfg(feature = "desktop")]
 pub mod window;

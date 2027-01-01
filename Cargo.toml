@@ -14,11 +14,14 @@ regex = "1"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version="0.61", features=["Win32_Foundation","Win32_System_IO","Win32_Storage_FileSystem","Win32_Security","Win32_System_Pipes","Win32_System_SystemInformation"]}
+windows-sys = {version="0.61", features=["Win32_Graphics_Gdi","Win32_Foundation","Win32_System_IO","Win32_Storage_FileSystem","Win32_Security","Win32_System_Pipes","Win32_System_SystemInformation"]}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = {version = "0.23", optional = true}
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe"]
+desktop = ["dep:eframe","dep:core-graphics"]
 
 [profile.dev]
 debug = 0

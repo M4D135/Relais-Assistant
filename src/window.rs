@@ -1,3 +1,8 @@
+mod bureau;
+mod catalog;
+mod style;
+use style::palette;
+mod screens;
 use crate::{
     controller::{Assistant, Stage},
     link::products,
@@ -5,8 +10,6 @@ use crate::{
 };
 use eframe::egui::{self, Color32, RichText};
 use std::time::Duration;
-const INK: Color32 = Color32::from_rgb(25, 49, 61);
-const TEAL: Color32 = Color32::from_rgb(3, 105, 98);
 fn effect_label(effect: Effect) -> &'static str {
     match effect {
         Effect::Read => "Lecture",
@@ -18,6 +21,7 @@ fn effect_label(effect: Effect) -> &'static str {
 }
 struct Window {
     core: Assistant,
+    nav: bureau::Navigation,
     transfer: Option<(Source, String)>,
     use_tools: bool,
     filter: String,
@@ -35,17 +39,7 @@ pub fn run(parent: bool) -> eframe::Result {
         "Relais Assistant",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::light());
-            cc.egui_ctx.style_mut(|s| {
-                s.spacing.item_spacing = egui::vec2(9., 9.);
-                s.spacing.button_padding = egui::vec2(12., 7.);
-                s.visuals.override_text_color = Some(INK);
-                s.visuals.selection.bg_fill = TEAL;
-                s.visuals.panel_fill = Color32::from_rgb(250, 251, 249);
-                for font in s.text_styles.values_mut() {
-                    font.size *= 1.13
-                }
-            });
+            style::configure(&cc.egui_ctx);
             let config = products();
             let notice = config.as_ref().err().copied().unwrap_or_default().into();
             let mut core = Assistant::new(config.unwrap_or_default());
@@ -56,6 +50,7 @@ pub fn run(parent: bool) -> eframe::Result {
             }
             Ok(Box::new(Window {
                 core,
+                nav: Default::default(),
                 transfer: None,
                 use_tools: true,
                 filter: String::new(),
@@ -87,16 +82,20 @@ impl Window {
                 },
             );
         }
-        self.core.call(app, cmd.name, args)
+        self.core.call(app, cmd.name, args)?;
+        self.nav.tools = false;
+        Ok(())
     }
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Relais").size(28.).color(TEAL).strong());
-        ui.label("ASSISTANT LOCAL");
-        ui.add_space(12.);
-        ui.strong("Applications liées");
+        let colors = palette(ui.visuals().dark_mode);
+        let search = self.nav.search.trim().to_lowercase();
+        ui.colored_label(colors.accent, RichText::new("Applications").strong());
         let mut forget = None;
         for (i, l) in self.core.links.iter().enumerate() {
             let app = &l.source.app;
+            if !app.to_lowercase().contains(&search) {
+                continue;
+            }
             let mut selected = self.core.selected.contains(app);
             if ui.checkbox(&mut selected, app).changed() {
                 if selected {
@@ -114,9 +113,10 @@ impl Window {
             if l.catalog.active(now()) {
                 ui.small(format!("{} · {}", l.catalog.account, l.catalog.role));
                 if l.catalog.ready(now()) {
+                    let count = l.catalog.commands(now()).count();
                     ui.small(format!(
-                        "{} commandes · session valide encore {} min",
-                        l.catalog.commands(now()).count(),
+                        "{count} commande{} · encore {} min",
+                        if count == 1 { "" } else { "s" },
                         l.catalog.expires.saturating_sub(now()).div_ceil(60)
                     ));
                 } else {
@@ -135,6 +135,9 @@ impl Window {
         }
         let mut launch = None;
         for product in &self.core.apps {
+            if !product.app.to_lowercase().contains(&search) {
+                continue;
+            }
             if self.core.links.iter().any(|l| l.source.app == product.app)
                 || self
                     .core
@@ -163,49 +166,81 @@ impl Window {
         }
         ui.add_space(4.);
         if ui.button("+  Nouvelle conversation").clicked() {
+            self.nav.tools = false;
             self.core.new_chat()
         }
         ui.small("La sélection s’applique à la prochaine conversation.");
         ui.separator();
-        ui.collapsing("Journal de la session", |ui| {
-            for entry in self.core.journal.entries.iter().rev() {
-                let e = &entry.event;
-                ui.small(format!(
-                    "Plan {} · {} · {} #{} · {} · {:?} · {:?}",
-                    entry.plan, e.ts, e.app, e.id, e.name, e.origin, e.status
-                ))
-                .on_hover_text(format!("Révision {}", e.revision));
-            }
-        });
-        ui.strong("Conversations");
+        ui.colored_label(colors.accent, RichText::new("Conversations").strong());
+        let mut groups = std::collections::BTreeMap::<&str, Vec<_>>::new();
         for (i, chat) in self.core.chats.iter().enumerate().rev() {
             let label = chat.turns.first().map_or_else(
                 || format!("Conversation {}", i + 1),
                 |t| t.question.chars().take(28).collect(),
             );
-            if ui.selectable_label(i == self.core.current, label).clicked() {
-                self.core.current = i
+            let group = match chat.sources.as_slice() {
+                [] => "Locales",
+                [s] => &s.app,
+                _ => "Communes",
+            };
+            if label.to_lowercase().contains(&search)
+                || group.to_lowercase().contains(&search)
+                || chat
+                    .sources
+                    .iter()
+                    .any(|s| s.app.to_lowercase().contains(&search))
+            {
+                groups.entry(group).or_default().push((i, label))
             }
+        }
+        for (group, items) in groups {
+            egui::CollapsingHeader::new(format!("{}   ({})", group, items.len()))
+                .default_open(true)
+                .id_salt(group)
+                .show(ui, |ui| {
+                    for (i, label) in items {
+                        ui.push_id(i, |ui| {
+                            if ui
+                                .selectable_label(i == self.core.desktop.current, label)
+                                .clicked()
+                            {
+                                self.nav.tools = false;
+                                self.core.desktop.select(i)
+                            }
+                        });
+                    }
+                });
+        }
+        ui.separator();
+        ui.colored_label(colors.accent, RichText::new("Outils").strong());
+        if ui.button("Catalogue des commandes").clicked() {
+            self.nav.tools = true
+        }
+        if ui.button("Journal de la session").clicked() {
+            self.nav.journal = true
         }
     }
     fn compose(&mut self, ui: &mut egui::Ui) {
+        let colors = palette(ui.visuals().dark_mode);
         if !self.core.notice.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("Fermer").clicked() {
                     self.core.notice.clear()
                 }
-                ui.colored_label(TEAL, &self.core.notice);
+                ui.colored_label(colors.accent, &self.core.notice);
             });
         }
         let busy = self
             .core
             .task
             .as_ref()
-            .is_some_and(|t| t.thread == self.core.current);
-        let chat = &mut self.core.chats[self.core.current];
+            .is_some_and(|t| t.thread == self.core.desktop.current);
+        let chat = &mut self.core.chats[self.core.desktop.current];
         let input = ui.add_enabled(
             !busy,
             egui::TextEdit::multiline(&mut chat.input)
+                .id_salt(("question", self.core.desktop.current, self.core.epoch))
+                .margin(egui::Margin::same(8))
                 .desired_width(f32::INFINITY)
                 .desired_rows(3)
                 .hint_text("Poser une question sur les sources sélectionnées…")
@@ -239,8 +274,8 @@ impl Window {
                 send |= ui
                     .add_enabled(
                         !chat.input.trim().is_empty(),
-                        egui::Button::new(RichText::new("Demander").color(Color32::WHITE))
-                            .fill(TEAL),
+                        egui::Button::new(RichText::new("Demander").color(colors.panel))
+                            .fill(colors.accent),
                     )
                     .clicked();
             }
@@ -269,14 +304,20 @@ impl Window {
         }
     }
     fn conversation(&mut self, ui: &mut egui::Ui) {
-        let chat = &self.core.chats[self.core.current];
-        ui.heading(if chat.sources.is_empty() {
-            "Conversation locale"
-        } else if chat.sources.len() == 1 {
-            "Conversation liée"
-        } else {
-            "Conversation commune"
+        let colors = palette(ui.visuals().dark_mode);
+        let chat = &self.core.chats[self.core.desktop.current];
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(colors.muted, "Conversations   /");
+            ui.heading(match chat.sources.as_slice() {
+                [] => "Locale",
+                [s] => &s.app,
+                _ => "Commune",
+            });
+            if !chat.sources.is_empty() && ui.button("Commandes").clicked() {
+                self.nav.tools = true
+            }
         });
+        ui.separator();
         for (i, s) in chat.sources.iter().enumerate() {
             let catalog = self
                 .core
@@ -349,17 +390,35 @@ impl Window {
                 .core
                 .task
                 .as_ref()
-                .is_none_or(|t| t.thread != self.core.current)
+                .is_none_or(|t| t.thread != self.core.desktop.current)
         {
-            ui.add_space(26.);
-            ui.heading("Que souhaitez-vous éclaircir ?");
-            ui.label("Dépliez une source pour consulter son extrait et ses commandes. Seuls les produits de cette conversation peuvent être interrogés.");
-            ui.label("Les échanges restent en mémoire jusqu’à la fermeture. Chaque transfert de brouillon demande votre accord.");
+            ui.add_space(12.);
+            if chat.sources.is_empty() {
+                ui.heading("Nouvelle conversation");
+                ui.label("Posez une question ou liez une application dans le volet de gauche.");
+            } else {
+                ui.strong("Sources de la conversation");
+                for s in &chat.sources {
+                    egui::Frame::new()
+                        .fill(colors.bar)
+                        .corner_radius(6)
+                        .inner_margin(10.)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.colored_label(colors.accent, format!("{}   /   {}", s.app, s.title));
+                            ui.label(&s.excerpt);
+                        });
+                }
+                ui.label("Ouvrez les commandes pour interroger directement une application.");
+            }
+            if !cfg!(windows) {
+                ui.small("La génération de texte nécessite le pack Windows. Les commandes et les brouillons restent disponibles.");
+            }
         }
         for (index, turn) in chat.turns.iter().enumerate() {
             ui.strong("Vous");
             ui.label(&turn.question);
-            ui.colored_label(TEAL, "Relais");
+            ui.colored_label(colors.accent, "Relais");
             ui.label(&turn.answer);
             if let Some(report) = &turn.report {
                 egui::CollapsingHeader::new("Résultats des applications")
@@ -382,7 +441,7 @@ impl Window {
             ui.separator();
         }
         if let Some(task) = &self.core.task
-            && task.thread == self.core.current
+            && task.thread == self.core.desktop.current
         {
             ui.strong("Vous");
             ui.label(&task.question.question);
@@ -396,12 +455,17 @@ impl eframe::App for Window {
 }
 impl Window {
     fn render(&mut self, ctx: &egui::Context) {
-        let epoch = self.core.epoch;
+        let colors = palette(ctx.theme() == egui::Theme::Dark);
         self.core.poll();
-        if self.core.epoch != epoch {
+        if self.core.epoch != self.nav.epoch {
+            self.nav.epoch = self.core.epoch;
+            self.nav.grid = Default::default();
+            self.nav.tools = false;
+            ctx.memory_mut(|m| m.data.clear());
             self.form = None;
             self.transfer = None;
             self.filter.clear();
+            self.nav.search.clear();
         }
         if !self.core.links.is_empty() || !self.core.waiting.is_empty() || self.core.task.is_some()
         {
@@ -411,31 +475,89 @@ impl Window {
             Some(Stage::Calls(exec)) => exec.review().is_some(),
             _ => false,
         };
+        if !self.nav.masked
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L))
+        {
+            self.nav.masked = true
+        }
         let active = self.transfer.is_none() && self.form.is_none() && !review;
-        egui::SidePanel::left("apps")
-            .default_width(255.)
-            .min_width(210.)
-            .show(ctx, |ui| {
+        if self.nav.masked {
+            self.core.desktop.detached.clear();
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(80.);
+                    ui.heading("Affichage masqué");
+                    if ui.button("Réafficher la session").clicked() {
+                        self.nav.masked = false
+                    }
+                });
+            });
+            return;
+        }
+        let narrow = ctx.screen_rect().width() < 1040.;
+        if self.nav.narrow != narrow {
+            self.nav.narrow = narrow;
+            self.nav.collapsed = narrow
+        }
+        self.header(ctx, active);
+        if self.nav.masked {
+            self.core.desktop.detached.clear();
+            ctx.request_repaint();
+            return;
+        }
+        if self.nav.collapsed {
+            egui::SidePanel::left("compact")
+                .exact_width(60.)
+                .show(ctx, |ui| {
+                    if !active {
+                        ui.disable()
+                    }
+                    ui.vertical_centered(|ui| {
+                        if ui.button("☰").on_hover_text("Navigation").clicked() {
+                            self.nav.collapsed = false
+                        }
+                        if ui.button("Chat").clicked() {
+                            self.nav.tools = false
+                        }
+                        if ui.button("Liste").on_hover_text("Catalogue").clicked() {
+                            self.nav.tools = true
+                        }
+                        if ui.button("Suivi").on_hover_text("Journal").clicked() {
+                            self.nav.journal = true
+                        }
+                    });
+                });
+        } else {
+            egui::SidePanel::left("apps")
+                .default_width(214.)
+                .width_range(175. ..=300.)
+                .show(ctx, |ui| {
+                    if !active {
+                        ui.disable()
+                    }
+                    egui::ScrollArea::vertical().show(ui, |ui| self.sidebar(ui));
+                });
+        }
+        self.menus(ctx, active);
+        if self.nav.tools {
+            self.catalog(ctx, active);
+        } else {
+            egui::TopBottomPanel::bottom("compose")
+                .frame(egui::Frame::new().inner_margin(10.).fill(colors.panel))
+                .show(ctx, |ui| {
+                    if !active {
+                        ui.disable()
+                    }
+                    self.compose(ui)
+                });
+            egui::CentralPanel::default().show(ctx, |ui| {
                 if !active {
                     ui.disable()
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| self.sidebar(ui));
+                self.panes(ui);
             });
-        egui::TopBottomPanel::bottom("compose").show(ctx, |ui| {
-            if !active {
-                ui.disable()
-            }
-            self.compose(ui)
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if !active {
-                ui.disable()
-            }
-            egui::ScrollArea::vertical()
-                .id_salt(self.core.current)
-                .stick_to_bottom(true)
-                .show(ui, |ui| self.conversation(ui));
-        });
+        }
+        self.panels(ctx, active);
         if review
             && let Some(task) = &mut self.core.task
             && let Stage::Calls(exec) = &mut task.stage
@@ -529,7 +651,7 @@ impl Window {
             egui::Window::new("Vérifier le transfert").collapsible(false).resizable(true).default_width(500.).show(ctx,|ui|{
                 ui.heading(format!("{} · {}",target.app,target.reference));
                 ui.label("Seuls ce texte et les noms des applications sources seront transmis. Le produit destinataire doit valider ses droits. Aucun envoi final.");
-                ui.label(format!("Sources · {}",self.core.chats[self.core.current].sources.iter().map(|s|s.app.as_str()).collect::<Vec<_>>().join(", ")));
+                ui.label(format!("Sources · {}",self.core.chats[self.core.desktop.current].sources.iter().map(|s|s.app.as_str()).collect::<Vec<_>>().join(", ")));
                 ui.add(egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).desired_rows(8));
                 ui.horizontal(|ui|{
                     if ui.button("Annuler").clicked(){keep=false}
@@ -557,6 +679,7 @@ mod tests {
         let (core, tx, rx) = crate::controller::fixture();
         let mut window = Window {
             core,
+            nav: Default::default(),
             transfer: None,
             use_tools: true,
             filter: String::new(),

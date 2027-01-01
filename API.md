@@ -131,3 +131,22 @@ Le journal local retient les 512 dernières entrées en mémoire. Chaque entrée
 ```
 
 `ts` est en secondes Unix. L’origine vaut `cli`, `gui`, `relais` ou `api`. Les états possibles sont `started`, `ok`, `denied`, `error` et `cancelled`. Une tentative en attente de confirmation est marquée `started`. Un refus de nom inconnu utilise `unknown`. Le journal exclut saisies, arguments, identités, sorties et résultats.
+
+### Bureau partagé
+
+En mode session, `desktop` décrit les onglets ouverts, les onglets épinglés, les volets, l’index actif et les projections. `view` applique une modification typée avec les mêmes règles que dans la fenêtre. La CLI seule modifie l’état du bureau en mémoire sans ouvrir de fenêtre native.
+
+```json
+{"op":"new","apps":[]}
+{"op":"view","change":{"action":"arrange","layout":"left","index":1}}
+{"op":"view","change":{"action":"pin","index":1}}
+{"op":"desktop"}
+{"op":"view","change":{"action":"undo"}}
+```
+
+- `select`, `pin`, `close`, `detach` et `attach` prennent un `index` de conversation. Épingler à nouveau libère l’onglet. La fermeture d’un onglet conserve sa conversation dans l’arborescence.
+- `move` prend un `index` et la position `to` dans la barre à partir de zéro. Les onglets épinglés restent regroupés à gauche.
+- `arrange` reçoit un `index` facultatif et la disposition `layout` parmi `single`, `left`, `right`, `top`, `bottom`, `wide`, `trio` et `grid`. Il faut autant d’onglets ouverts que de volets.
+- `undo` restaure le dernier placement. `merge` réunit les volets et ferme les projections. `back` et `forward` parcourent l’historique de navigation.
+
+Le bureau référence les conversations en mémoire. Un changement de disposition n’envoie pas de commande au produit et ne recopie pas les messages. Les projections sont réservées à la lecture. Elles se ferment au masquage de l’affichage ou à la révocation d’une de leurs sources.

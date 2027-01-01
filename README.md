@@ -35,6 +35,15 @@ Depuis la racine du dépôt, lancer `cargo run --locked`. Un produit peut aussi 
 
 Les conversations et les traces restent en mémoire jusqu’à la fermeture. Aucun port, téléchargement de modèle ou service résident. Les programmes de confiance et leur configuration restent à protéger sur le poste.
 
+### Bureau et raccourcis
+
+La colonne gauche regroupe les conversations par source. Le bouton de navigation la réaffiche dans les fenêtres étroites. Le bandeau permet de changer de thème, d’ouvrir le journal et de retrouver rapidement une conversation avec **Ctrl/Cmd K**. Le bouton **Masquer** ou **Ctrl/Cmd L** cache la session et ferme ses projections. Le masquage est visuel, sans verrouillage du poste.
+
+- **Catalogue** liste les commandes des produits sélectionnés. Filtrer par texte et par effet, trier par colonne, puis sélectionner une ligne pour voir sa fiche. Ctrl/Cmd permet une sélection multiple et Maj sélectionne une plage. Seule une sélection unique et visible permet d’ouvrir une commande.
+- **Ctrl/Cmd T** ouvre une conversation. Les flèches gauche et droite, Début et Fin parcourent les onglets. Ajouter Alt pour déplacer le titre. Le clic droit permet d’épingler, de détacher ou de fermer un onglet.
+- **Répartir** ou **Alt M** propose les moitiés horizontales et verticales, deux tiers, trois ou quatre volets. Glisser un onglet sur un bord montre le placement. Échap annule le glissement. **Alt Z** annule le placement. **Alt R** réunit le bureau.
+- Le premier clic sur un volet inactif l’active. Une fenêtre détachée affiche la conversation en lecture seule. **Rattacher** ou fermer cette fenêtre laisse la conversation accessible dans la fenêtre principale.
+
 ## Moteur et limites
 
 La génération CPU locale requiert Windows x64 et un pack Relais compatible placé à côté de l’exécutable. Les dossiers `Relais/bin` et `Relais/models` sont contrôlés avant le lancement ponctuel de llama-completion. Les poids et le moteur ne sont pas distribués ici. La console, les plans explicites, la fenêtre et les connecteurs fonctionnent sans ce pack.

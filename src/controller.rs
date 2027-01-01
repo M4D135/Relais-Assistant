@@ -98,7 +98,7 @@ pub struct Assistant {
     pub(crate) links: Vec<Link>,
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) chats: Vec<Conversation>,
-    pub(crate) current: usize,
+    pub(crate) desktop: crate::desktop::Desktop,
     pub(crate) selected: Vec<String>,
     pub(crate) task: Option<Task>,
     pub(crate) notice: String,
@@ -116,7 +116,7 @@ impl Assistant {
             links: vec![],
             waiting: vec![],
             chats: vec![Conversation::default()],
-            current: 0,
+            desktop: Default::default(),
             selected: vec![],
             task: None,
             notice: String::new(),
@@ -181,6 +181,7 @@ impl Assistant {
         self.receipt = None;
         for (index, c) in self.chats.iter_mut().enumerate() {
             if c.forget(&app) {
+                self.desktop.detached.remove(&index);
                 if let Some(task) = &self.task
                     && task.thread == index
                 {
@@ -317,7 +318,8 @@ impl Assistant {
             sources,
             ..Default::default()
         };
-        if self.chats.len() == 1
+        if !chat.sources.is_empty()
+            && self.chats.len() == 1
             && self.chats[0].turns.is_empty()
             && self.chats[0].input.is_empty()
             && self.chats[0].sources.is_empty()
@@ -325,13 +327,13 @@ impl Assistant {
         {
             self.chats[0] = chat;
         } else {
-            self.current = self.chats.len();
+            self.desktop.select(self.chats.len());
             self.chats.push(chat)
         }
         self.notice.clear();
     }
     pub(crate) fn ask(&mut self, use_tools: bool) -> Result<()> {
-        let chat = &mut self.chats[self.current];
+        let chat = &mut self.chats[self.desktop.current];
         if self.task.is_some() || chat.input.trim().is_empty() {
             return Err(INVALID);
         }
@@ -352,7 +354,7 @@ impl Assistant {
         self.outcome = Ok(None);
         let stop = Arc::new(AtomicBool::new(false));
         self.task = Some(Task {
-            thread: self.current,
+            thread: self.desktop.current,
             question: q,
             stage: Stage::generate(data, offer, stop.clone()),
             stop,
@@ -369,7 +371,7 @@ impl Assistant {
         if self.task.is_some() {
             return Err(STALE);
         }
-        let sources = self.chats[self.current].sources.clone();
+        let sources = self.chats[self.desktop.current].sources.clone();
         let question = plan
             .steps
             .iter()
@@ -379,7 +381,7 @@ impl Assistant {
         self.outcome = Ok(None);
         let exec = Execution::start(plan, &sources, &self.links).inspect_err(|_| self.denied())?;
         self.task = Some(Task {
-            thread: self.current,
+            thread: self.desktop.current,
             question: Question {
                 v: 1,
                 sources,
@@ -421,13 +423,19 @@ impl Assistant {
         Err(STALE)
     }
     pub fn clear(&mut self) -> Result<()> {
-        if self.task.as_ref().is_some_and(|t| t.thread == self.current) {
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|t| t.thread == self.desktop.current)
+        {
             return Err(STALE);
         }
-        if matches!(self.outcome,Ok(Some((i,_))) if i==self.current) {
+        if matches!(self.outcome,Ok(Some((i,_))) if i==self.desktop.current) {
             self.outcome = Ok(None)
         }
-        self.chats[self.current] = Conversation::default();
+        self.epoch += 1;
+        self.desktop.detached.remove(&self.desktop.current);
+        self.chats[self.desktop.current] = Conversation::default();
         Ok(())
     }
     pub fn draft(&mut self, app: &str, text: &str) -> Result<()> {
@@ -438,7 +446,7 @@ impl Assistant {
             .ok_or(STALE)?;
         self.serial = self.serial.checked_add(1).ok_or(INVALID)?;
         self.receipt = None;
-        link.prepare(&self.chats[self.current], text, self.serial)?;
+        link.prepare(&self.chats[self.desktop.current], text, self.serial)?;
         let group = self.journal.group();
         self.journal.start(
             group,
