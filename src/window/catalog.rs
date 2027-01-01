@@ -40,7 +40,8 @@ impl Grid {
     pub(super) fn filter(&self, rows: &mut Vec<Row<'_>>, search: &str) {
         let terms: Vec<_> = search.split_whitespace().map(str::to_lowercase).collect();
         rows.retain(|(source, c)| {
-            self.effect.is_none_or(|e| c.effect == e)
+            self.effect
+                .map_or(c.effect != Effect::Unavailable, |e| c.effect == e)
                 && (terms.is_empty() || {
                     let label =
                         format!("{} {} {}", product_name(&source.app), c.name, c.description)
@@ -151,9 +152,9 @@ impl Window {
                             .hint_text("Commande, produit ou description…"),
                     );
                     egui::ComboBox::from_id_salt("effect")
-                        .selected_text(grid.effect.map_or("Tous les effets", effect_label))
+                        .selected_text(grid.effect.map_or("Disponibles", effect_label))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut grid.effect, None, "Tous les effets");
+                            ui.selectable_value(&mut grid.effect, None, "Disponibles");
                             for e in [
                                 Effect::Read,
                                 Effect::Draft,
@@ -258,6 +259,7 @@ impl Grid {
         let height = f32::from(settings.row_height);
         let widths = cols.widths(width, [0.34, 0.2, 0.2, 0.26]);
         let mut launch = None;
+        ui.spacing_mut().item_spacing.y = 0.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.;
             for i in cols.order {
@@ -268,15 +270,21 @@ impl Grid {
                 let suffix = if self.column != i {
                     ""
                 } else if self.descending {
-                    "  -"
+                    "  ↓"
                 } else {
-                    "  +"
+                    "  ↑"
                 };
                 let (r, response) = ui.allocate_exact_size(vec2(widths[i], 28.), Sense::click());
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
                 });
-                ui.painter().rect_filled(r, 0., colors.bar);
+                ui.painter().rect(
+                    r,
+                    0.,
+                    colors.bg,
+                    Stroke::new(1., colors.line),
+                    egui::StrokeKind::Inside,
+                );
                 draw_cell(ui, r, &format!("{label}{suffix}"), colors.accent);
                 if response.clicked() {
                     self.descending = self.column == i && !self.descending;
@@ -284,7 +292,6 @@ impl Grid {
                 }
             }
         });
-        ui.spacing_mut().item_spacing.y = 0.;
         egui::ScrollArea::vertical().id_salt(identity).show_rows(
             ui,
             height,
@@ -353,7 +360,12 @@ impl Grid {
                             2 if c.effect == Effect::Read => colors.success,
                             _ => colors.ink,
                         };
-                        draw_cell(ui, cell, text, color);
+                        p.vline(x, cell.y_range(), Stroke::new(1., colors.line));
+                        if j == 2 {
+                            chrome::badge(ui, cell, text, c.effect == Effect::Read)
+                        } else {
+                            draw_cell(ui, cell, text, color)
+                        }
                         x += widths[j];
                     }
                     if response.clicked() {
@@ -393,7 +405,11 @@ pub(super) fn draw_cell(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Colo
     let cell = rect.shrink2(vec2(6., 0.));
     let mut job = egui::text::LayoutJob::simple_singleline(
         text.to_owned(),
-        egui::FontId::proportional(13.),
+        if color == palette(ui.visuals().dark_mode).accent {
+            style::bold(ui, 12.5)
+        } else {
+            egui::FontId::proportional(12.5)
+        },
         color,
     );
     job.wrap.max_width = cell.width().max(1.);
@@ -411,6 +427,35 @@ pub(super) fn draw_cell(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Colo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unavailable_commands_require_an_explicit_filter_and_cannot_mask_active_rows() {
+        let (core, _tx, _rx) = crate::controller::fixture();
+        let source = &core.chats[0].sources[0];
+        let available = Command {
+            name: "inventory.count".into(),
+            description: "Inventaire".into(),
+            effect: Effect::Read,
+            params: Default::default(),
+        };
+        let unavailable = Command {
+            name: "inventory.other".into(),
+            effect: Effect::Unavailable,
+            ..available.clone()
+        };
+        let rows = vec![(source, &available), (source, &unavailable)];
+        let mut grid = Grid::default();
+        let mut visible = rows.clone();
+        grid.filter(&mut visible, "inventaire");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1.name, available.name);
+        grid.select(&visible, 0, Default::default());
+        grid.effect = Some(Effect::Unavailable);
+        let mut restricted = rows;
+        grid.filter(&mut restricted, "");
+        assert_eq!(restricted.len(), 1);
+        assert_eq!(restricted[0].1.name, unavailable.name);
+        assert!(grid.target(&restricted).is_none());
+    }
     #[test]
     fn stable_target_and_hidden_selections_on_large_catalogs() {
         let source = Source {

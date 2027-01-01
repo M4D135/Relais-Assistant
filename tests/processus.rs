@@ -288,6 +288,66 @@ fn layout_is_explicit_local_and_content_free() {
 
 #[test]
 #[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
+fn presets_restore_only_presentation_and_preserve_the_current_session() {
+    let rig = Rig::new();
+    let mut commands =
+        String::from("link Exemple\nnew Exemple\ncall Exemple inventory.count\nwait\n");
+    let widths = [160, 214, 440];
+    for (i, width) in widths.into_iter().enumerate() {
+        commands += &format!(
+            "{}\n{}\n",
+            json!({"op":"view","change":{"action":"customize","settings":{"sidebar_width":width}}}),
+            json!({"op":"view","change":{"action":"save_preset","slot":i+1}})
+        );
+    }
+    let saved = rig.run(&["session"], &(commands + "quit\n"), 0);
+    for i in 1..=3 {
+        let text = fs::read_to_string(rig.0.join(format!("affichage-{i}.json"))).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            saved[3 + 2 * i]["value"]["settings"]
+        );
+        assert!(!text.contains("Exemple") && !text.contains("inventory") && !text.contains("Démo"));
+    }
+    assert!(!rig.0.join("affichage.json").exists());
+    let replies = rig.run(
+        &["session"],
+        r#"new
+{"op":"view","change":{"action":"load_preset","slot":3}}
+{"op":"view","change":{"action":"load_preset","slot":1}}
+{"op":"view","change":{"action":"load_preset","slot":2}}
+{"op":"view","change":{"action":"save_preset","slot":4}}
+{"op":"view","change":{"action":"load_preset","slot":0}}
+desktop
+journal
+quit
+"#,
+        0,
+    );
+    for (i, width) in [(1, 440), (2, 160), (3, 214), (6, 214)] {
+        assert_eq!(replies[i]["value"]["settings"]["sidebar_width"], width);
+        assert_eq!(replies[i]["value"]["current"], 1);
+    }
+    assert_eq!(replies[4]["ok"], false);
+    assert_eq!(replies[5]["ok"], false);
+    assert_eq!(replies[7]["value"]["total"], 0);
+    assert!(!rig.0.join("affichage-4.json").exists());
+    fs::remove_file(rig.0.join("affichage-2.json")).unwrap();
+    let missing = rig.run(
+        &["session"],
+        r#"{"op":"view","change":{"action":"load_preset","slot":3}}
+{"op":"view","change":{"action":"load_preset","slot":2}}
+desktop
+quit
+"#,
+        0,
+    );
+    assert_eq!(missing[1]["ok"], false);
+    assert_eq!(missing[2]["value"]["settings"]["sidebar_width"], 440);
+}
+
+#[test]
+#[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
 fn chat_reads_only_selected_products_without_a_model() {
     let rig = Rig::new();
     let replies = rig.run(&["session"], concat!(

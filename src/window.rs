@@ -1,5 +1,7 @@
 mod bureau;
 mod catalog;
+mod chrome;
+mod navigation;
 mod overview;
 mod style;
 use style::palette;
@@ -36,7 +38,7 @@ struct Window {
 pub fn run(parent: bool) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1320., 840.])
+            .with_inner_size([1480., 920.])
             .with_min_inner_size([700., 480.]),
         ..Default::default()
     };
@@ -98,154 +100,12 @@ impl Window {
         self.nav.tools = false;
         Ok(())
     }
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let colors = palette(ui.visuals().dark_mode);
-        let search = self.nav.search.trim().to_lowercase();
-        ui.add_space(6.);
-        ui.colored_label(
-            colors.accent,
-            RichText::new("Applications").strong().size(14.),
-        );
-        let mut forget = None;
-        for (i, l) in self.core.links.iter().enumerate() {
-            let app = &l.source.app;
-            if !product_name(app).to_lowercase().contains(&search) {
-                continue;
-            }
-            let mut selected = self.core.selected.contains(app);
-            if ui.checkbox(&mut selected, product_name(app)).changed() {
-                if selected {
-                    self.core.selected.push(app.to_owned());
-                } else {
-                    self.core.selected.retain(|s| s != app);
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.small(&l.source.reference);
-                if ui.small_button("Délier").clicked() {
-                    forget = Some(i)
-                }
-            });
-            if l.catalog.active(now()) {
-                ui.small(format!("{} · {}", l.catalog.account, l.catalog.role));
-                if l.catalog.ready(now()) {
-                    let count = l.catalog.commands(now()).count();
-                    ui.small(format!(
-                        "{count} commande{} · encore {} min",
-                        if count == 1 { "" } else { "s" },
-                        l.catalog.expires.saturating_sub(now()).div_ceil(60)
-                    ));
-                } else {
-                    ui.small("Réception du catalogue…");
-                }
-            }
-            if l.busy() {
-                ui.small("Réponse en attente");
-            }
-            ui.separator();
-        }
-        if let Some(i) = forget {
-            self.core.revoke(i)
-        }
-        if self.core.links.is_empty() && self.core.apps.is_empty() {
-            ui.label("Ouvrez Relais depuis une application ou configurez un connecteur local.");
-        }
-        let mut launch = None;
-        for product in &self.core.apps {
-            if !product_name(&product.app).to_lowercase().contains(&search) {
-                continue;
-            }
-            if self.core.links.iter().any(|l| l.source.app == product.app)
-                || self
-                    .core
-                    .waiting
-                    .iter()
-                    .any(|w| w.expected.as_ref() == Some(&product.app))
-            {
-                continue;
-            }
-            if ui
-                .button(format!("Lier {}", product_name(&product.app)))
-                .on_hover_text(product.executable.display().to_string())
-                .clicked()
-            {
-                launch = Some(product.app.clone());
-            }
-        }
-        if let Some(app) = launch
-            && let Err(e) = self.core.connect(&app)
-        {
-            self.core.notice = e.into()
-        }
-        if !self.core.waiting.is_empty() {
-            ui.spinner();
-            ui.small("Autorisation en attente…");
-        }
-        ui.add_space(4.);
-        if ui.button("+  Nouvelle conversation").clicked() {
-            self.nav.tools = false;
-            self.core.new_chat()
-        }
-        ui.small("La sélection s’applique à la prochaine conversation.");
-        ui.separator();
-        ui.colored_label(
-            colors.accent,
-            RichText::new("Conversations").strong().size(14.),
-        );
-        let mut groups = std::collections::BTreeMap::<&str, Vec<_>>::new();
-        for (i, chat) in self.core.chats.iter().enumerate().rev() {
-            let label = chat.turns.first().map_or_else(
-                || format!("Conversation {}", i + 1),
-                |t| t.question.chars().take(28).collect(),
-            );
-            let group = match chat.sources.as_slice() {
-                [] => "Sans liaison",
-                [s] => product_name(&s.app),
-                _ => "Communes",
-            };
-            if label.to_lowercase().contains(&search)
-                || group.to_lowercase().contains(&search)
-                || chat
-                    .sources
-                    .iter()
-                    .any(|s| product_name(&s.app).to_lowercase().contains(&search))
-            {
-                groups.entry(group).or_default().push((i, label))
-            }
-        }
-        for (group, items) in groups {
-            egui::CollapsingHeader::new(format!("{}   ({})", group, items.len()))
-                .default_open(items.len() <= 10)
-                .id_salt(group)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(240.)
-                        .id_salt(("group", group))
-                        .show_rows(ui, 25., items.len(), |ui, range| {
-                            for (i, label) in items[range].iter().cloned() {
-                                ui.push_id(i, |ui| {
-                                    if ui
-                                        .selectable_label(i == self.core.desktop.current, label)
-                                        .clicked()
-                                    {
-                                        self.nav.tools = false;
-                                        self.core.desktop.select(i)
-                                    }
-                                });
-                            }
-                        });
-                });
-        }
-        ui.separator();
-        ui.colored_label(colors.accent, RichText::new("Outils").strong().size(14.));
-        if ui.button("Catalogue des commandes").clicked() {
-            self.nav.tools = true
-        }
-        if ui.button("Journal de la session").clicked() {
-            self.nav.journal = true
-        }
+    fn compact_chat(&self, ui: &egui::Ui) -> bool {
+        self.show_trio(ui.ctx())
+            && (ui.ctx().screen_rect().height() < 900. || ui.available_width() < 575.)
     }
     fn compose(&mut self, ui: &mut egui::Ui) {
+        let compact = self.compact_chat(ui);
         let colors = palette(ui.visuals().dark_mode);
         if !self.core.notice.is_empty() && !self.show_trio(ui.ctx()) {
             ui.horizontal_wrapped(|ui| {
@@ -265,9 +125,9 @@ impl Window {
             !busy,
             egui::TextEdit::multiline(&mut chat.input)
                 .id_salt(("question", self.core.desktop.current, self.core.epoch))
-                .margin(egui::Margin::same(8))
+                .margin(egui::Margin::same(if compact { 6 } else { 8 }))
                 .desired_width(f32::INFINITY)
-                .desired_rows(2)
+                .desired_rows(if compact { 1 } else { 2 })
                 .hint_text("Poser une question sur les sources sélectionnées…")
                 .char_limit(1200),
         );
@@ -275,18 +135,15 @@ impl Window {
             && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         let mut cancel = false;
         let mut clear = false;
-        if self
+        let commands = self
             .core
             .links
             .iter()
-            .any(|l| chat.sources.contains(&l.source) && l.catalog.ready(now()))
-        {
-            ui.checkbox(
-                &mut self.use_tools,
-                "Utiliser les commandes des applications · lectures sans paramètre automatiques",
-            );
-        }
+            .any(|l| chat.sources.contains(&l.source) && l.catalog.ready(now()));
         ui.horizontal_wrapped(|ui| {
+            if commands {
+                ui.checkbox(&mut self.use_tools,"Utiliser les commandes").on_hover_text("Les lectures sans paramètre peuvent partir automatiquement. Toute autre transmission est à confirmer.");
+            }
             if let Some(t) = &self.core.task {
                 ui.spinner();
                 ui.label(match &t.stage {
@@ -296,13 +153,9 @@ impl Window {
                 });
                 cancel = ui.button("Annuler").clicked();
             } else {
-                send |= ui
-                    .add_enabled(
-                        !chat.input.trim().is_empty(),
-                        egui::Button::new(RichText::new("Demander").color(colors.panel))
-                            .fill(colors.accent),
-                    )
-                    .clicked();
+                ui.add_enabled_ui(!chat.input.trim().is_empty(),|ui|{
+                    send|=chrome::button(ui,chrome::Icon::Send,"Demander",chrome::Tone::Solid).clicked();
+                });
             }
             for s in &chat.sources {
                 if self.core.task.is_none()
@@ -315,9 +168,9 @@ impl Window {
                     self.transfer = Some((s.clone(), chat.input.clone()));
                 }
             }
-            clear = ui
-                .add_enabled(!busy, egui::Button::new("Effacer la conversation"))
-                .clicked();
+            ui.add_enabled_ui(!busy,|ui|{
+                clear=chrome::button(ui,chrome::Icon::Close,if ui.available_width()>166.{"Effacer la conversation"}else{""},chrome::Tone::Outline).on_hover_text("Effacer cette conversation").clicked();
+            });
         });
         if cancel {
             self.core.cancel(
@@ -334,9 +187,14 @@ impl Window {
         let colors = palette(ui.visuals().dark_mode);
         let chat = &self.core.chats[self.core.desktop.current];
         let trio = self.show_trio(ui.ctx());
+        let compact = self.compact_chat(ui);
+        if compact {
+            ui.spacing_mut().item_spacing.y = 2.;
+        }
         if trio {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Sources");
+                chrome::symbol(ui, chrome::Icon::Link, colors.muted, 15.);
+                ui.label(RichText::new("Sources").font(style::bold(ui, 12.)));
                 for (i, source) in chat.sources.iter().enumerate() {
                     ui.menu_button(
                         format!("[{}]  {}", i + 1, product_name(&source.app)),
@@ -435,7 +293,9 @@ impl Window {
                 );
             }
         }
-        ui.separator();
+        if !compact {
+            ui.separator();
+        }
         let mut suggestion = None;
         if chat.turns.is_empty()
             && self
@@ -444,10 +304,19 @@ impl Window {
                 .as_ref()
                 .is_none_or(|t| t.thread != self.core.desktop.current)
         {
-            ui.add_space(12.);
+            if !compact {
+                ui.add_space(12.);
+            }
             if chat.sources.is_empty() {
-                ui.heading("Assistance et gestion de parc");
-                ui.label("Pour lire les données du parc, liez WAPT ou GLPI Pilot dans Applications puis ouvrez une nouvelle conversation.");
+                chrome::card(ui,if compact{8}else{14}).show(ui,|ui|{
+                    ui.set_width(ui.available_width());
+                    chrome::heading(ui,"Que souhaitez-vous vérifier ?");
+                    if self.core.selected.is_empty(){
+                        ui.label("Liez WAPT ou GLPI Pilot dans Applications. Vous choisissez ensuite les sources de la conversation.");
+                    }else{
+                        ui.label("Les applications cochées seront disponibles dans une nouvelle conversation.");
+                    }
+                });
             } else if !self.show_trio(ui.ctx()) {
                 ui.strong("Sources de la conversation");
                 for s in &chat.sources {
@@ -492,20 +361,81 @@ impl Window {
                 });
             }
             if !cfg!(windows) && chat.engine.adapter().is_none() {
-                ui.small("Les lectures proposées fonctionnent sans modèle avec les applications liées. Pour les autres questions, choisissez une IA privée dans Outils ou le pack local sous Windows.");
+                ui.small("Les lectures proposées fonctionnent sans modèle. Pour les autres questions, choisissez une IA privée dans Outils.");
             }
         }
         for (index, turn) in chat.turns.iter().enumerate() {
-            ui.label(RichText::new(&turn.question).strong().size(16.));
-            egui::Frame::new()
-                .inner_margin(12.)
-                .corner_radius(10)
-                .stroke(egui::Stroke::new(1.0_f32, colors.line))
-                .show(ui, |ui| {
+            let wide = trio && !compact;
+            let question = |ui: &mut egui::Ui| {
+                let mut card = chrome::card(ui, 14);
+                card.fill = colors.bar;
+                card.stroke.color = colors.accent.gamma_multiply(0.35);
+                card.show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.colored_label(colors.accent, RichText::new("Relais").strong());
-                    ui.label(RichText::new(&turn.answer).size(14.));
+                    ui.horizontal(|ui| {
+                        chrome::symbol(ui, chrome::Icon::Chat, colors.accent, 16.);
+                        ui.label(
+                            RichText::new(format!("Question  ·  {}", index + 1))
+                                .font(style::bold(ui, 12.))
+                                .color(colors.accent),
+                        );
+                    });
+                    ui.add_space(3.);
+                    ui.label(RichText::new(&turn.question).font(style::bold(ui, 16.)));
+                    if wide {
+                        ui.add_space(6.);
+                        ui.separator();
+                        ui.label(
+                            RichText::new(if turn.report.is_some() {
+                                "Résultats disponibles"
+                            } else {
+                                "Échange de la session"
+                            })
+                            .size(12.)
+                            .color(colors.muted),
+                        );
+                    }
                 });
+            };
+            let answer = |ui: &mut egui::Ui| {
+                chrome::card(ui, 14).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        chrome::symbol(ui, chrome::Icon::Check, colors.success, 16.);
+                        chrome::heading(ui, "Réponse de Relais");
+                    });
+                    ui.add_space(2.);
+                    ui.label(RichText::new(&turn.answer).size(13.5));
+                });
+            };
+            if compact {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&turn.question)
+                            .font(style::bold(ui, 13.))
+                            .color(colors.accent),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&turn.question);
+                ui.label(
+                    RichText::new(turn.answer.replace(
+                        "
+
+", "
+",
+                    ))
+                    .size(12.5),
+                );
+            } else if wide {
+                ui.columns(2, |parts| {
+                    question(&mut parts[0]);
+                    answer(&mut parts[1]);
+                })
+            } else {
+                question(ui);
+                answer(ui);
+            }
             if let Some(report) = &turn.report {
                 egui::CollapsingHeader::new("Résultats des applications")
                     .id_salt(index)
@@ -532,7 +462,9 @@ impl Window {
                     self.transfer = Some((s.clone(), turn.answer.clone()));
                 }
             }
-            ui.separator();
+            if index + 1 < chat.turns.len() {
+                ui.separator();
+            }
         }
         if let Some(task) = &self.core.task
             && task.thread == self.core.desktop.current
@@ -633,6 +565,11 @@ impl Window {
             });
         } else {
             side("apps")
+                .frame(
+                    egui::Frame::new()
+                        .fill(colors.bg)
+                        .stroke(egui::Stroke::new(1., colors.line)),
+                )
                 .exact_width(f32::from(preferences.sidebar_width))
                 .resizable(false)
                 .show(ctx, |ui| {
@@ -655,7 +592,7 @@ impl Window {
                         self.set_preferences(crate::preferences::Preferences {
                             sidebar_width: (f32::from(preferences.sidebar_width) + delta)
                                 .round()
-                                .clamp(175., 340.)
+                                .clamp(160., 440.)
                                 as u16,
                             ..preferences
                         });

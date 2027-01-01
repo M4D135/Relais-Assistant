@@ -70,7 +70,7 @@ impl Default for Preferences {
             split: [50, 50],
             conversations: Columns::default(),
             commands: Columns::default(),
-            row_height: 30,
+            row_height: 31,
             tab_length: 24,
             catalog_slot: 0,
             theme: Theme::System,
@@ -86,9 +86,9 @@ impl Preferences {
         order.sort_unstable();
         if order != [0, 1, 2]
             || !self.split.iter().all(|n| (30..=70).contains(n))
-            || !(24..=44).contains(&self.row_height)
+            || !(24..=56).contains(&self.row_height)
             || !(12..=60).contains(&self.tab_length)
-            || !(175..=340).contains(&self.sidebar_width)
+            || !(160..=440).contains(&self.sidebar_width)
             || self.catalog_slot > 100000
         {
             return Err(INVALID);
@@ -120,8 +120,26 @@ impl Preferences {
             .map_err(|_| INVALID)?
             .checked()
     }
+    fn preset(slot: u8) -> Result<PathBuf> {
+        if !(1..=3).contains(&slot) {
+            return Err(INVALID);
+        }
+        Ok(Self::file()?.with_file_name(format!("affichage-{slot}.json")))
+    }
+    pub(crate) fn load_preset(slot: u8) -> Result<Self> {
+        let path = Self::preset(slot)?;
+        if !path.try_exists().map_err(|_| INVALID)? {
+            return Err("Aucune présentation enregistrée à cet emplacement.");
+        }
+        Self::read(&path)
+    }
+    pub(crate) fn save_preset(self, slot: u8) -> Result<()> {
+        self.write(Self::preset(slot)?)
+    }
     pub fn save(self) -> Result<()> {
-        let path = Self::file()?;
+        self.write(Self::file()?)
+    }
+    fn write(self, path: PathBuf) -> Result<()> {
         Self::read(&path)?;
         let bytes = serde_json::to_vec_pretty(&self.checked()?).map_err(|_| INVALID)?;
         let temp = path.with_file_name(format!(".affichage-{}.tmp", std::process::id()));
@@ -139,6 +157,28 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn layout_limits_include_the_compact_and_large_desktops() {
+        for (sidebar_width, row_height, valid) in [
+            (160, 24, true),
+            (440, 56, true),
+            (159, 24, false),
+            (441, 24, false),
+            (214, 23, false),
+            (214, 57, false),
+        ] {
+            assert_eq!(
+                Preferences {
+                    sidebar_width,
+                    row_height,
+                    ..Default::default()
+                }
+                .checked()
+                .is_ok(),
+                valid
+            )
+        }
+    }
     #[test]
     fn only_layout_can_survive_a_restart() {
         let mut p = Preferences {

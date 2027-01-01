@@ -1,5 +1,10 @@
 //! Vue de la session sur trois volets. La cible reste l’index de la conversation.
-use super::{catalog::draw_cell, *};
+use super::{
+    catalog::draw_cell,
+    chrome::{self, Icon, Tone},
+    style::bold,
+    *,
+};
 use crate::desktop::{Change, Layout, Panel};
 use egui::{Button, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 use std::collections::BTreeSet;
@@ -10,13 +15,21 @@ pub(super) struct State {
     query: String,
     reverse: bool,
     linked: bool,
-    pinned: bool,
+    pub(super) pinned: bool,
+    pub(super) group: Option<&'static str>,
     batch: BTreeSet<usize>,
     anchor: Option<usize>,
     previous: Option<(usize, usize, u8, bool)>,
 }
 
 impl State {
+    pub(super) fn reset_filters(&mut self) {
+        self.query.clear();
+        self.pinned = false;
+        self.linked = false;
+        self.group = None;
+        self.previous = None;
+    }
     fn rows(&self, chats: &[Conversation], desktop: &crate::desktop::Desktop) -> Vec<usize> {
         let terms: Vec<_> = self
             .query
@@ -27,7 +40,13 @@ impl State {
             .iter()
             .enumerate()
             .filter(|(index, c)| {
-                (!self.linked || !c.sources.is_empty())
+                self.group.is_none_or(|g| {
+                    if g == "Communes" {
+                        c.sources.len() > 1
+                    } else {
+                        c.sources.is_empty()
+                    }
+                }) && (!self.linked || !c.sources.is_empty())
                     && (!self.pinned || desktop.pinned.contains(index))
                     && terms.iter().all(|t| {
                         subject(c).to_lowercase().contains(t)
@@ -95,40 +114,53 @@ fn frame(ui: &mut Ui, area: Rect, i: usize, focus: bool) -> bool {
         Stroke::new(1.0_f32, if focus { p.accent } else { p.line }),
         StrokeKind::Inside,
     );
-    let start = area.left_top() + vec2(12., 11.);
-    let line = Stroke::new(1.0_f32, p.muted);
-    pen.rect_stroke(
-        Rect::from_min_size(start, vec2(13., 10.)),
-        2.,
-        line,
-        StrokeKind::Inside,
+    let center = area.left_top() + vec2(18., 17.);
+    let accent = [
+        p.accent,
+        if ui.visuals().dark_mode {
+            p.accent
+        } else {
+            Color32::from_rgb(99, 76, 204)
+        },
+        p.success,
+    ][i];
+    chrome::icon(
+        ui,
+        center,
+        [Icon::Chat, Icon::Book, Icon::Box][i],
+        accent,
+        15.,
     );
-    pen.line_segment([start + vec2(3., 13.), start + vec2(10., 13.)], line);
     pen.text(
-        start + vec2(21., 5.),
+        center + vec2(14., 0.),
         egui::Align2::LEFT_CENTER,
         ["Conversations", "Échange actif", "Sources et commandes"][i],
-        egui::FontId::proportional(13.),
+        bold(ui, 12.5),
         p.ink,
     );
-    let icon = area.right_top() + vec2(-24., 10.);
+    let anchor = area.right_top() + vec2(-18., 17.);
     let detach = ui
         .interact(
-            Rect::from_min_size(icon - vec2(8., 7.), vec2(29., 27.)),
+            Rect::from_center_size(anchor, vec2(26., 26.)),
             ui.id().with(("detach", i)),
             Sense::click(),
         )
         .on_hover_text("Détacher en lecture seule");
-    let outline = Stroke::new(1.0_f32, if detach.hovered() { p.accent } else { p.muted });
-    for offset in [0., 4.] {
-        pen.rect(
-            Rect::from_min_size(icon + vec2(offset, offset), vec2(10., 10.)),
-            1.,
-            p.bg,
-            outline,
-            StrokeKind::Inside,
-        );
-    }
+    detach.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            "Détacher en lecture seule",
+        )
+    });
+    chrome::icon(
+        ui,
+        anchor,
+        Icon::External,
+        if detach.hovered() { accent } else { p.muted },
+        15.,
+    );
+    pen.hline(area.x_range(), area.top() + 33., Stroke::new(1., p.line));
     detach.clicked()
 }
 
@@ -212,7 +244,24 @@ impl Window {
                     next = Some(i)
                 }
             }
-            let body = area.shrink(14.).with_min_y(area.top() + 46.);
+            let margin = [16., 9., if area.height() < 355. { 13. } else { 24. }][i];
+            let body = area.shrink(margin).with_min_y(area.top() + 33. + margin);
+            if i != 1 {
+                let card = area.shrink(7.).with_min_y(area.top() + 39.);
+                let radius = if i == 0 { 5. } else { 13. };
+                ui.painter().rect_filled(
+                    card.translate(vec2(0., 2.)),
+                    radius,
+                    Color32::from_rgba_unmultiplied(25, 49, 94, 9),
+                );
+                ui.painter().rect(
+                    card,
+                    radius,
+                    palette(ui.visuals().dark_mode).panel,
+                    Stroke::new(1., palette(ui.visuals().dark_mode).line),
+                    StrokeKind::Inside,
+                );
+            }
             ui.scope_builder(
                 egui::UiBuilder::new().id_salt(("trio", i)).max_rect(body),
                 |ui| {
@@ -243,7 +292,9 @@ impl Window {
                                     self.compose(ui)
                                 });
                             egui::ScrollArea::vertical()
-                                .stick_to_bottom(true)
+                                .stick_to_bottom(
+                                    !self.core.chats[self.core.desktop.current].turns.is_empty(),
+                                )
                                 .id_salt(("chat", self.core.desktop.current))
                                 .show(ui, |ui| self.conversation(ui));
                         }
@@ -373,88 +424,204 @@ impl Window {
         let desktop = &self.core.desktop;
         let current = desktop.current;
         let chats = &self.core.chats;
+        let large = ui.available_width() > 660. && ui.available_height() > 410.;
         let mut new_chat = false;
-        ui.spacing_mut().button_padding = vec2(10., 7.);
+        ui.spacing_mut().item_spacing.y = if large { 8. } else { 4. };
         ui.horizontal(|ui| {
             ui.set_min_height(31.);
-            ui.label("Session");
-            ui.separator();
-            ui.colored_label(
-                p.accent,
-                RichText::new(format!("Conversation  {:04}", current + 1)).strong(),
+            ui.label(
+                RichText::new(if chats.len() == 1 {
+                    "1 conversation".to_owned()
+                } else {
+                    format!("{} conversations", chats.len())
+                })
+                .color(p.muted),
             );
+            if large {
+                let (r, _) = ui.allocate_exact_size(vec2(145., 26.), Sense::hover());
+                chrome::badge(ui, r, &format!("Active · {:04}", current + 1), true);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        Button::new(RichText::new("+  Nouvelle").strong().color(p.panel))
-                            .fill(p.accent),
-                    )
-                    .clicked()
-                {
-                    self.nav.tools = false;
-                    new_chat = true;
+                new_chat = chrome::button(
+                    ui,
+                    Icon::Plus,
+                    if large {
+                        "Nouvelle conversation"
+                    } else {
+                        "Nouvelle"
+                    },
+                    Tone::Solid,
+                )
+                .clicked();
+                if large {
+                    if chrome::button(ui, Icon::Settings, "", Tone::Outline)
+                        .on_hover_text("Colonnes et disposition")
+                        .clicked()
+                    {
+                        self.nav.settings = true
+                    }
+                    if chrome::button(ui, Icon::Clock, "", Tone::Outline)
+                        .on_hover_text("Journal")
+                        .clicked()
+                    {
+                        self.nav.journal = true
+                    }
                 }
-                ui.label(format!("Lot   {}", state.batch.len()));
             });
         });
         if new_chat {
             state.focus = 1;
+            state.reset_filters();
             self.core.new_chat();
             return;
         }
-        ui.add(
-            egui::TextEdit::singleline(&mut state.query)
-                .desired_width(f32::INFINITY)
-                .margin(8.)
-                .hint_text("Sujet, application ou référence…"),
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut state.linked, false, "Toutes");
-            ui.selectable_value(&mut state.linked, true, "Avec liaison");
-            ui.toggle_value(&mut state.pinned, "Épinglées");
-            if ui.button("Réinitialiser").clicked() {
-                state.query.clear();
-                state.pinned = false;
-                state.linked = false
+        if large {
+            ui.horizontal(|ui| {
+                let all = !state.pinned && !state.linked && state.group.is_none();
+                for (title, icon, selected) in [
+                    ("Toutes", Icon::List, all),
+                    ("Avec liaison", Icon::Link, state.linked),
+                    ("Communes", Icon::Group, state.group == Some("Communes")),
+                    ("Épinglées", Icon::Star, state.pinned),
+                ] {
+                    if chrome::button(
+                        ui,
+                        icon,
+                        title,
+                        if selected { Tone::Pale } else { Tone::Outline },
+                    )
+                    .clicked()
+                    {
+                        state.linked = title == "Avec liaison";
+                        state.pinned = title == "Épinglées";
+                        state.group = (title == "Communes").then_some("Communes")
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            let remaining = if large { 240. } else { 116. };
+            chrome::search(
+                ui,
+                &mut state.query,
+                ui.available_width() - remaining,
+                "Sujet, produit ou référence…",
+            );
+            if large && chrome::button(ui, Icon::Filter, "Réinitialiser", Tone::Outline).clicked()
+            {
+                state.reset_filters()
+            }
+            if chrome::button(ui, Icon::Settings, "Colonnes", Tone::Outline).clicked() {
+                self.nav.settings = true
             }
         });
+        if !large {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Toutes").clicked() {
+                    state.reset_filters()
+                }
+                ui.toggle_value(&mut state.linked, "Avec liaison");
+                ui.toggle_value(&mut state.pinned, "Épinglées");
+            });
+        }
         let rows = state.rows(chats, desktop);
         let hidden = state.batch.len() - rows.iter().filter(|i| state.batch.contains(i)).count();
         let mut pin = false;
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                p.accent,
-                RichText::new(format!("{} / {}", rows.len(), chats.len())).strong(),
+            let (r, _) =
+                ui.allocate_exact_size(vec2(if large { 156. } else { 96. }, 26.), Sense::hover());
+            chrome::badge(
+                ui,
+                r,
+                &format!(
+                    "{} / {}{}",
+                    rows.len(),
+                    chats.len(),
+                    if large { " lignes" } else { "" }
+                ),
+                false,
             );
-            ui.label("conversations");
-            if hidden > 0 {
-                ui.label(format!("{hidden} hors filtre"));
+            if large {
+                ui.label(
+                    RichText::new(format!("{} cochées", state.batch.len()))
+                        .font(bold(ui, 12.))
+                        .color(p.muted),
+                );
             }
-            if ui.small_button("Tout cocher").clicked() {
+            if hidden > 0 {
+                ui.small(format!("{hidden} hors filtre"));
+            }
+            if chrome::button(
+                ui,
+                Icon::Check,
+                if large { "Tout cocher" } else { "" },
+                Tone::Pale,
+            )
+            .on_hover_text("Tout cocher")
+            .clicked()
+            {
                 state.batch.extend(&rows)
             }
-            if ui.small_button("Vider le lot").clicked() {
+            if chrome::button(
+                ui,
+                Icon::Close,
+                if large { "Vider le lot" } else { "" },
+                Tone::Outline,
+            )
+            .on_hover_text("Vider le lot")
+            .clicked()
+            {
                 state.batch.clear();
                 state.anchor = None
             }
-            pin = ui
-                .add_enabled(
-                    hidden == 0 && !state.batch.is_empty(),
-                    Button::new("Épingler le lot"),
+            ui.add_enabled_ui(hidden == 0 && !state.batch.is_empty(), |ui| {
+                pin = chrome::button(
+                    ui,
+                    Icon::Pin,
+                    if large { "Épingler" } else { "" },
+                    Tone::Outline,
                 )
+                .on_hover_text("Épingler le lot")
                 .clicked();
+            });
         });
         let mut target = None;
         let width = (ui.available_width() - 36.).max(60.);
         let columns = desktop.settings.conversations;
         let height = f32::from(desktop.settings.row_height);
         let widths = columns.widths(width, [0.16, 0.39, 0.29, 0.16]);
-        let (head, button) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
-        ui.painter().rect_filled(head, 4., p.bar);
-        let mut x = head.left() + 28.;
+        ui.spacing_mut().item_spacing.y = 0.;
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+        ui.painter()
+            .rect(head, 4., p.bg, Stroke::new(1., p.line), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            Rect::from_center_size(head.left_center() + vec2(14., 0.), vec2(14., 14.)),
+            2.,
+            Stroke::new(1., p.muted),
+            StrokeKind::Inside,
+        );
+        let check = head.with_max_x(head.left() + 28.);
+        let all = !rows.is_empty() && rows.iter().all(|i| state.batch.contains(i));
+        if all {
+            chrome::icon(ui, check.center(), Icon::Check, p.accent, 13.);
+        }
+        if ui
+            .interact(check, ui.id().with("check-visible"), Sense::click())
+            .on_hover_text("Cocher ou décocher les lignes visibles")
+            .clicked()
+        {
+            if all {
+                for i in &rows {
+                    state.batch.remove(i);
+                }
+            } else {
+                state.batch.extend(&rows);
+            }
+            state.anchor = None;
+        }
+        let mut x = check.right();
         let labels = [
-            if state.reverse { "N°  -" } else { "N°  +" },
+            if state.reverse { "N° ↓" } else { "N° ↑" },
             "Sujet",
             "Applications",
             "Échanges",
@@ -470,15 +637,22 @@ impl Window {
                 text,
                 p.accent,
             );
+            ui.painter()
+                .vline(x, head.y_range(), Stroke::new(1., p.line));
+            if j == 0
+                && ui
+                    .interact(
+                        Rect::from_min_size(egui::pos2(x, head.top()), vec2(widths[j], 32.)),
+                        ui.id().with("reverse"),
+                        Sense::click(),
+                    )
+                    .on_hover_text("Inverser l’ordre des conversations")
+                    .clicked()
+            {
+                state.reverse = !state.reverse;
+            }
             x += widths[j];
         }
-        if button
-            .on_hover_text("Inverser l’ordre des conversations")
-            .clicked()
-        {
-            state.reverse = !state.reverse
-        }
-        ui.spacing_mut().item_spacing.y = 0.;
         let visible = (ui.available_height() / height).floor().max(1.) as usize;
         let view = (current, visible, desktop.settings.row_height, state.reverse);
         let mut scroll = egui::ScrollArea::vertical().id_salt((
@@ -569,12 +743,13 @@ impl Window {
                         continue;
                     }
                     let text = &labels[j];
-                    draw_cell(
-                        ui,
-                        Rect::from_min_size(egui::pos2(x, r.top()), vec2(widths[j], height)),
-                        text,
-                        [p.accent, p.ink, p.muted, p.success][j],
-                    );
+                    let cell = Rect::from_min_size(egui::pos2(x, r.top()), vec2(widths[j], height));
+                    pen.vline(x, cell.y_range(), Stroke::new(1., p.line));
+                    if j == 2 && !chat.sources.is_empty() {
+                        chrome::badge(ui, cell, text, chat.sources.len() > 1)
+                    } else {
+                        draw_cell(ui, cell, text, [p.accent, p.ink, p.muted, p.success][j]);
+                    }
                     x += widths[j];
                 }
                 let m = ui.input(|i| i.modifiers);
@@ -610,6 +785,10 @@ impl Window {
     }
     fn commands(&mut self, ui: &mut Ui) {
         let p = palette(ui.visuals().dark_mode);
+        let compact = ui.available_height() < 270.;
+        if compact {
+            ui.spacing_mut().item_spacing.y = 3.;
+        }
         ui.spacing_mut().button_padding = vec2(10., 7.);
         let thread = self.core.desktop.current;
         let grid = &mut self.nav.grid;
@@ -621,25 +800,40 @@ impl Window {
         let mut rows = commands(&self.core);
         let total = rows.len();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Catalogue des commandes").strong().size(17.));
+            chrome::symbol(ui, Icon::Box, p.success, 18.);
+            chrome::heading(ui, "Commandes disponibles");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Catalogue").clicked() {
+                if chrome::button(
+                    ui,
+                    Icon::Expand,
+                    if ui.available_width() > 148. {
+                        "Catalogue"
+                    } else {
+                        ""
+                    },
+                    Tone::Outline,
+                )
+                .on_hover_text("Catalogue")
+                .clicked()
+                {
                     self.nav.tools = true
                 }
             });
         });
-        ui.add(egui::Label::new(RichText::new(apps(chat)).color(p.muted)).truncate());
+        if ui.available_height() > 245. {
+            ui.add(egui::Label::new(RichText::new(apps(chat)).color(p.muted)).truncate());
+        }
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .desired_width((ui.available_width() - 150.).max(40.))
-                    .margin(7.)
-                    .hint_text("Commande ou description…"),
+            chrome::search(
+                ui,
+                &mut self.filter,
+                ui.available_width() - 142.,
+                "Commande ou description…",
             );
             egui::ComboBox::from_id_salt("effects")
-                .selected_text(grid.effect.map_or("Tous les effets", effect_label))
+                .selected_text(grid.effect.map_or("Disponibles", effect_label))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut grid.effect, None, "Tous les effets");
+                    ui.selectable_value(&mut grid.effect, None, "Disponibles");
                     for effect in [
                         Effect::Read,
                         Effect::Draft,
@@ -655,18 +849,21 @@ impl Window {
         let busy = self.core.task.is_some();
         let target = grid.target(&rows);
         let mut launch = None;
-        ui.horizontal(|ui| {
-            ui.colored_label(p.accent, format!("{} / {total} commandes", rows.len()));
-            if ui
-                .add_enabled(
-                    !busy && target.is_some_and(|(_, c)| c.effect != Effect::Unavailable),
-                    Button::new("Ouvrir la commande"),
-                )
-                .clicked()
-            {
-                launch = target
-            }
-        });
+        if !compact || target.is_some() {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(150., 25.), Sense::hover());
+                chrome::badge(ui, r, &format!("{} / {total} commandes", rows.len()), false);
+                if ui
+                    .add_enabled(
+                        !busy && target.is_some_and(|(_, c)| c.effect != Effect::Unavailable),
+                        Button::new("Ouvrir la commande"),
+                    )
+                    .clicked()
+                {
+                    launch = target
+                }
+            });
+        }
         if rows.is_empty() {
             ui.small(if total == 0 {
                 "Liez une application puis ouvrez une conversation avec elle."

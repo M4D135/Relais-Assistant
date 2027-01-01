@@ -79,9 +79,9 @@ impl Window {
                 ui.checkbox(&mut settings.sidebar_right,"Navigation à droite");
                 ui.checkbox(&mut settings.collapsed,"Volet replié");
             });
-            ui.add(Slider::new(&mut settings.sidebar_width,175..=340).text("Largeur de navigation"));
+            ui.add(Slider::new(&mut settings.sidebar_width,160..=440).text("Largeur de navigation"));
             ui.add(Slider::new(&mut settings.tab_length,12..=60).text("Caractères par onglet"));
-            ui.add(Slider::new(&mut settings.row_height,24..=44).text("Hauteur des lignes"));
+            ui.add(Slider::new(&mut settings.row_height,24..=56).text("Hauteur des lignes"));
             ui.separator();
             ui.strong("Volets du trio");
             ui.small("Glissez un titre sur un autre volet ou utilisez les flèches.");
@@ -99,7 +99,20 @@ impl Window {
             ui.collapsing("Colonnes des conversations",|ui|columns(ui,&mut settings.conversations,["Numéro","Sujet","Applications","Échanges"],1));
             ui.collapsing("Colonnes des commandes",|ui|columns(ui,&mut settings.commands,["Commande","Produit","Effet","Description"],0));
             ui.separator();
-            ui.small("Les modifications sont immédiates. Enregistrer conserve uniquement la présentation de ce poste.");
+            ui.strong("Présentations locales");
+            ui.small("Seuls les réglages visuels sont conservés. Une sauvegarde remplace celle du même numéro.");
+            ui.horizontal_wrapped(|ui|{
+                for index in 0..3 {
+                    if ui.selectable_value(&mut self.nav.preset,index,(index+1).to_string()).changed() {
+                        self.nav.feedback.clear()
+                    }
+                }
+                let slot=self.nav.preset+1;
+                if ui.button("Mémoriser").clicked(){action=Some(Change::SavePreset{slot})}
+                if ui.button("Appliquer").clicked(){action=Some(Change::LoadPreset{slot})}
+            });
+            ui.separator();
+            ui.strong("Présentation au démarrage");
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Enregistrer").clicked(){action=Some(Change::Save{})}
                 if ui.button("Recharger").clicked(){action=Some(Change::Restore{})}
@@ -113,11 +126,15 @@ impl Window {
             self.set_preferences(settings);
         }
         if let Some(action) = action {
-            self.nav.feedback=match self.core.desktop.apply(action,self.core.chats.len()){
-                Ok(()) if matches!(action,Change::Save{})=>"Présentation enregistrée.",
-                Ok(())=>"Présentation rechargée.",
-                Err(_)=>"Impossible de lire ou d’écrire affichage.json. Vérifiez le dossier du programme.",
-            }.into()
+            self.nav.feedback = match self.core.desktop.apply(action, self.core.chats.len()) {
+                Ok(()) if matches!(action, Change::Save {}) => "Présentation enregistrée.",
+                Ok(()) if matches!(action, Change::SavePreset { .. }) => {
+                    "Présentation mémorisée dans cet emplacement."
+                }
+                Ok(()) => "Présentation rechargée.",
+                Err(e) => e,
+            }
+            .into()
         }
     }
 }

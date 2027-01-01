@@ -54,6 +54,12 @@ pub enum Change {
     },
     Save {},
     Restore {},
+    SavePreset {
+        slot: u8,
+    },
+    LoadPreset {
+        slot: u8,
+    },
     Overview {
         enabled: bool,
     },
@@ -157,6 +163,8 @@ impl Desktop {
             Customize { settings } => self.settings = settings.checked()?,
             Save {} => self.settings.save()?,
             Restore {} => self.settings = Preferences::restore()?,
+            SavePreset { slot } => self.settings.save_preset(slot)?,
+            LoadPreset { slot } => self.settings = Preferences::load_preset(slot)?,
             Overview { enabled } => {
                 if enabled && self.layout != Layout::Single {
                     self.apply(
