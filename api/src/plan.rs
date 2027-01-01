@@ -17,6 +17,66 @@ pub struct Step {
 struct Reference {
     from: String,
     pointer: String,
+    #[serde(default)]
+    pick: Option<Pick>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pick {
+    value: String,
+    label: String,
+}
+
+fn pointer(path: &str) -> bool {
+    path.len() <= 512
+        && (path.is_empty() || path.starts_with('/'))
+        && path.split('~').skip(1).all(|s| s.starts_with(['0', '1']))
+}
+
+// En pilotage le modèle ne choisit pas silencieusement la première ligne.
+fn traverses_array(source: &Value, path: &str) -> bool {
+    path.match_indices('/')
+        .any(|(i, _)| source.pointer(&path[..i]).is_some_and(Value::is_array))
+}
+
+impl Pick {
+    fn labels(&self, rows: &[Value], kind: Kind) -> Result<Vec<String>> {
+        let mut labels = Vec::new();
+        let mut names = BTreeSet::new();
+        let mut values = BTreeSet::new();
+        for row in rows {
+            let label = row
+                .pointer(&self.label)
+                .and_then(Value::as_str)
+                .ok_or(INVALID)?;
+            let value = row.pointer(&self.value).ok_or(INVALID)?;
+            if traverses_array(row, &self.value)
+                || traverses_array(row, &self.label)
+                || !valid(label, 120)
+                || label.chars().any(char::is_control)
+                || !kind.accepts(value)
+                || !names.insert(label.trim().to_lowercase())
+                || !values.insert(value.to_string())
+            {
+                return Err("Cibles ambiguës. Précisez votre sélection dans le produit.");
+            }
+            labels.push(label.to_owned());
+        }
+        Ok(labels)
+    }
+}
+
+/// Les libellés restent entre le contrôleur et la personne qui choisit.
+#[derive(Debug, Serialize)]
+pub struct Choice {
+    pub id: u64,
+    pub app: String,
+    pub name: String,
+    pub parameter: String,
+    pub labels: Vec<String>,
+    #[serde(skip)]
+    source: (String, String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -31,17 +91,32 @@ pub struct Run {
     revisions: BTreeMap<String, u64>,
     pending: BTreeMap<String, (u64, String)>,
     stopped: bool,
+    pilot: bool,
+    choice: Option<Choice>,
+    chosen: BTreeMap<(String, String), usize>,
 }
 impl Plan {
     pub fn start(self, catalogs: &BTreeMap<String, &Catalog>, now: u64) -> Result<Run> {
+        self.build(catalogs, now, false)
+    }
+    /// Navigation en série. Les plans ordinaires conservent leurs appels parallèles.
+    pub fn start_pilot(self, catalogs: &BTreeMap<String, &Catalog>, now: u64) -> Result<Run> {
+        self.build(catalogs, now, true)
+    }
+    fn build(self, catalogs: &BTreeMap<String, &Catalog>, now: u64, pilot: bool) -> Result<Run> {
         if self.steps.is_empty() || self.steps.len() > 32 {
             return Err(INVALID);
         }
         let mut ids = BTreeSet::new();
         let mut revisions = BTreeMap::new();
+        let mut navigates = false;
         for step in &self.steps {
             let catalog = catalogs.get(&step.app).ok_or(INVALID)?;
             let cmd = catalog.get(now, &step.name)?;
+            navigates |= cmd.effect == Effect::Navigate;
+            if pilot && !matches!(cmd.effect, Effect::Read | Effect::Navigate) {
+                return Err("Le pilotage autorise uniquement la lecture et la navigation.");
+            }
             if !identifier(&step.id)
                 || step.args.len() != cmd.params.len()
                 || step.after.iter().any(|id| !ids.contains(id))
@@ -54,12 +129,9 @@ impl Plan {
                     let r: Reference =
                         serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
                     if !ids.contains(&r.from)
-                        || r.pointer.len() > 512
-                        || r.pointer
-                            .split('~')
-                            .skip(1)
-                            .any(|s| !s.starts_with(['0', '1']))
-                        || (!r.pointer.is_empty() && !r.pointer.starts_with('/'))
+                        || !pointer(&r.pointer)
+                        || r.pick
+                            .is_some_and(|p| !pilot || !pointer(&p.label) || !pointer(&p.value))
                     {
                         return Err(INVALID);
                     }
@@ -72,16 +144,37 @@ impl Plan {
             }
             revisions.insert(step.app.clone(), catalog.revision);
         }
+        if pilot && !navigates {
+            return Err("Aucune navigation proposée. Utilisez le mode lecture.");
+        }
         Ok(Run {
             steps: self.steps,
             values: BTreeMap::new(),
             pending: BTreeMap::new(),
             revisions,
             stopped: false,
+            pilot,
+            choice: None,
+            chosen: BTreeMap::new(),
         })
     }
 }
 impl Run {
+    pub fn choice(&self) -> Option<&Choice> {
+        self.choice.as_ref()
+    }
+    pub fn choose(&mut self, id: u64, index: usize) -> Result<()> {
+        if !self
+            .choice
+            .as_ref()
+            .is_some_and(|c| c.id == id && index < c.labels.len())
+        {
+            return Err(STALE);
+        }
+        let choice = self.choice.take().ok_or(STALE)?;
+        self.chosen.insert(choice.source, index);
+        Ok(())
+    }
     pub fn waiting(&self, app: &str, id: u64) -> bool {
         self.pending.get(app).is_some_and(|(sent, _)| *sent == id)
     }
@@ -95,6 +188,8 @@ impl Run {
         self.stopped = true;
         self.values.clear();
         self.pending.clear();
+        self.choice = None;
+        self.chosen.clear();
     }
     /// At most one outstanding call per product. Other products can proceed independently.
     pub fn next(
@@ -121,23 +216,66 @@ impl Run {
         result
     }
     fn prepare(&mut self, app: &str, catalog: &Catalog, now: u64, id: u64) -> Result<Option<Call>> {
+        if self.choice.is_some() {
+            return Ok(None);
+        }
         let Some(step) = self
             .steps
             .iter()
-            .find(|s| s.app == app && !self.values.contains_key(&s.id))
+            .find(|s| (self.pilot || s.app == app) && !self.values.contains_key(&s.id))
         else {
             return Ok(None);
         };
-        if !step.after.iter().all(|s| self.values.contains_key(s)) {
+        if step.app != app || !step.after.iter().all(|s| self.values.contains_key(s)) {
             return Ok(None);
         }
         let mut args = step.args.clone();
-        for value in args.values_mut().filter(|v| v.is_object()) {
+        for (parameter, value) in args.iter_mut().filter(|(_, v)| v.is_object()) {
             let r: Reference = serde_json::from_value(value.clone()).map_err(|_| INVALID)?;
             let Some(source) = self.values.get(&r.from) else {
                 return Ok(None);
             };
-            *value = source.pointer(&r.pointer).ok_or(INVALID)?.clone();
+            if self.pilot && traverses_array(source, &r.pointer) {
+                return Err("Choisissez la cible dans la liste.");
+            }
+            let target = source.pointer(&r.pointer).ok_or(INVALID)?;
+            *value = if let Some(pick) = r.pick {
+                let rows = target.as_array().ok_or(INVALID)?;
+                if rows.is_empty() {
+                    return Err("Aucune cible autorisée. Pilotage arrêté.");
+                }
+                if rows.len() > 100 {
+                    return Err("Trop de cibles. Précisez votre demande.");
+                }
+                let kind = catalog
+                    .get(now, &step.name)?
+                    .params
+                    .get(parameter)
+                    .ok_or(INVALID)?;
+                let labels = pick.labels(rows, *kind)?;
+                let key = (r.from, r.pointer);
+                let index = if rows.len() == 1 {
+                    0
+                } else if let Some(i) = self.chosen.get(&key) {
+                    *i
+                } else {
+                    self.choice = Some(Choice {
+                        id,
+                        app: app.into(),
+                        name: step.name.clone(),
+                        parameter: parameter.clone(),
+                        labels,
+                        source: key,
+                    });
+                    return Ok(None);
+                };
+                rows.get(index)
+                    .and_then(|v| v.pointer(&pick.value))
+                    .ok_or(INVALID)?
+                    .clone()
+            } else {
+                target.clone()
+            };
         }
         catalog.get(now, &step.name)?.check(&args)?;
         let call = Call {
@@ -167,6 +305,18 @@ impl Run {
             && let Some((sent, step)) = self.pending.remove(app)
             && sent == id
         {
+            if self.pilot
+                && let Some(s) = self.steps.iter().find(|s| s.id == step)
+                && catalog.get(now, &s.name)?.effect == Effect::Navigate
+                && value.get(if s.name == "workspace.focus" {
+                    "focused"
+                } else {
+                    "opened"
+                }) != Some(&Value::Bool(true))
+            {
+                self.stop();
+                return Err("L’application n’a pas confirmé le changement de vue.");
+            }
             self.values.insert(step, value);
             return Ok(());
         }

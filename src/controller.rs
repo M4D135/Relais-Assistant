@@ -19,10 +19,11 @@ pub(crate) enum Stage {
         Option<Offer>,
         Option<std::thread::JoinHandle<()>>,
     ),
-    Calls(Execution),
+    Calls(Box<Execution>),
 }
 enum Reply {
     Manual,
+    Pilot,
     Model,
     Lookup(Vec<String>),
 }
@@ -71,9 +72,14 @@ impl Task {
                     return Ok(Some(text));
                 };
                 let plan = offered.parse(&text)?;
-                if !plan.steps.is_empty() {
-                    self.stage =
-                        Stage::Calls(Execution::start(plan, &self.question.sources, links)?);
+                let pilot = matches!(self.reply, Reply::Pilot);
+                if pilot || !plan.steps.is_empty() {
+                    self.stage = Stage::Calls(Box::new(Execution::build(
+                        plan,
+                        &self.question.sources,
+                        links,
+                        pilot,
+                    )?));
                     return Ok(None);
                 }
                 self.question.prompt(history)?
@@ -85,13 +91,18 @@ impl Task {
                 if !exec.run.finished() {
                     return Ok(None);
                 }
+                if matches!(self.reply, Reply::Pilot) {
+                    return Ok(Some(exec.summary()));
+                }
                 let mut report = exec.report()?;
                 if !matches!(self.reply, Reply::Manual) {
                     support::project(&mut report)?;
                 }
                 self.report = Some(serde_json::to_string_pretty(&report).map_err(|_| INVALID)?);
                 match &self.reply {
-                    Reply::Manual => return Ok(Some("Réponse du produit reçue.".into())),
+                    Reply::Manual | Reply::Pilot => {
+                        return Ok(Some("Réponse du produit reçue.".into()));
+                    }
                     Reply::Lookup(notes) => return support::answer(&report, notes).map(Some),
                     Reply::Model => self.question.with_data(history, "résultats", &report)?,
                 }
@@ -181,6 +192,12 @@ impl Assistant {
         });
         self.notice.clear();
         Ok(())
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn piloting(&self) -> bool {
+        self.task
+            .as_ref()
+            .is_some_and(|t| matches!(t.reply, Reply::Pilot))
     }
     pub(crate) fn cancel(&mut self, reason: &'static str) {
         if let Some(task) = self.task.take() {
@@ -281,8 +298,14 @@ impl Assistant {
                 if update.is_ok()
                     && let Some((id, accepted)) = result
                 {
-                    self.journal
-                        .finish(id, if accepted { Status::Ok } else { Status::Denied });
+                    self.journal.finish(
+                        id,
+                        if accepted && !matches!(&update, Ok(Update::Refused)) {
+                            Status::Ok
+                        } else {
+                            Status::Denied
+                        },
+                    );
                 }
                 match update {
                     Ok(Update::Draft(yes)) => {
@@ -397,7 +420,7 @@ impl Assistant {
         let (stage, reply) = if let Some(lookup) = lookup {
             q.prompt(&[])?;
             let exec = Execution::start(lookup.plan, &q.sources, &self.links)?;
-            (Stage::Calls(exec), Reply::Lookup(lookup.notes))
+            (Stage::Calls(Box::new(exec)), Reply::Lookup(lookup.notes))
         } else {
             let history = q.history(chat);
             let request = if use_tools {
@@ -428,7 +451,48 @@ impl Assistant {
         self.notice.clear();
         Ok(())
     }
+    pub fn pilot(&mut self, question: String) -> Result<()> {
+        if self.task.is_some() || !valid(&question, 1200) || credential(&question) {
+            return Err(INVALID);
+        }
+        let chat = &self.chats[self.desktop.current];
+        let q = Question {
+            v: 1,
+            question,
+            sources: chat.sources.clone(),
+        };
+        let (offer, data) = Offer::pilot(&q, &self.links)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stage = Stage::generate(data, Some(offer), stop.clone(), chat.engine.clone());
+        self.task = Some(Task {
+            thread: self.desktop.current,
+            question: q,
+            stage,
+            stop,
+            report: None,
+            reply: Reply::Pilot,
+            group: self.journal.group(),
+            origin: Origin::Relais,
+        });
+        self.outcome = Ok(None);
+        self.notice.clear();
+        Ok(())
+    }
+    pub fn choose(&mut self, id: u64, index: usize) -> Result<()> {
+        if let Some(task) = &mut self.task
+            && let Stage::Calls(exec) = &mut task.stage
+        {
+            return exec.run.choose(id, index);
+        }
+        Err(STALE)
+    }
     pub fn execute(&mut self, plan: plan::Plan) -> Result<()> {
+        self.execute_plan(plan, false)
+    }
+    pub fn pilot_plan(&mut self, plan: plan::Plan) -> Result<()> {
+        self.execute_plan(plan, true)
+    }
+    fn execute_plan(&mut self, plan: plan::Plan, pilot: bool) -> Result<()> {
         if self.task.is_some() {
             return Err(STALE);
         }
@@ -440,7 +504,8 @@ impl Assistant {
             .collect::<Vec<_>>()
             .join(", ");
         self.outcome = Ok(None);
-        let exec = Execution::start(plan, &sources, &self.links).inspect_err(|_| self.denied())?;
+        let exec =
+            Execution::build(plan, &sources, &self.links, pilot).inspect_err(|_| self.denied())?;
         self.task = Some(Task {
             thread: self.desktop.current,
             question: Question {
@@ -448,10 +513,10 @@ impl Assistant {
                 sources,
                 question,
             },
-            stage: Stage::Calls(exec),
+            stage: Stage::Calls(Box::new(exec)),
             stop: Arc::default(),
             report: None,
-            reply: Reply::Manual,
+            reply: if pilot { Reply::Pilot } else { Reply::Manual },
             group: self.journal.group(),
             origin: self.origin,
         });
@@ -538,6 +603,7 @@ pub(crate) fn fixture() -> (Assistant, mpsc::SyncSender<Event>, Receiver<Vec<u8>
         json!({"op":"login","v":1,"revision":2,"account":"CompteTest","role":"ProfilTest","expires":now()+60}),
         json!({"op":"catalog","v":1,"revision":2,"page":0,"last":true,"commands":[
             {"name":"list","description":"Lister","params":{},"effect":"read"},
+            {"name":"view.open","description":"Afficher","params":{"name":"text"},"effect":"navigate"},
             {"name":"save","description":"Enregistrer","params":{},"effect":"write"},
             {"name":"hidden","description":"Masqué","params":{},"effect":"unavailable"}
         ]}),

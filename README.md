@@ -20,6 +20,12 @@ Ces lectures courantes fonctionnent en Rust sans modèle, même sur Mac. Pour le
 
 Les [connecteurs v1](API.md#recherche-dans-le-chat) sont fournis par les applications. Le dépôt contient le client et deux simulateurs locaux à données fictives. Il ne contient aucun accès préconfiguré à un parc réel.
 
+## Piloter les interfaces liées
+
+Quand une application publie des commandes de navigation, **Piloter** permet de demander au moteur local ou privé un parcours entre plusieurs outils. Les résultats restent dans le contrôleur Rust. Si plusieurs cibles sont possibles, choisissez une ligne puis vérifiez les paramètres avant l’envoi. Chaque changement de vue exige une confirmation de l’application. **Annuler**, **Échap** ou le masquage de Relais interrompent le pilotage et les étapes restantes.
+
+Les [exemples de pilotage](API.md#pilotage-des-fenêtres) expliquent les références typées et le choix d’une cible en console. Ce mode est distinct des ZIP de lecture avec Relais `5e771c81`. Les fenêtres des produits doivent exposer la navigation dans leur catalogue avant de pouvoir être pilotées.
+
 ## Commencer par la console
 
 ```bash

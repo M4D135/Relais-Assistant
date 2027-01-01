@@ -58,6 +58,16 @@ pub enum Request {
         question: String,
         tools: bool,
     },
+    Pilot {
+        question: String,
+    },
+    PilotPlan {
+        steps: Vec<plan::Step>,
+    },
+    Choose {
+        id: u64,
+        index: usize,
+    },
     Call {
         app: String,
         name: String,
@@ -88,13 +98,14 @@ pub fn help() -> Value {
         "desktop":cfg!(feature="desktop"),
         "usage":["relais-assistant help","relais-assistant products","relais-assistant bind-wapt","relais-assistant catalog APP","relais-assistant call APP NOM [--stdin]","relais-assistant plan","relais-assistant run","relais-assistant session","relais-assistant --ask","relais-assistant --link","relais-assistant --relais-ia-v1"],
         "recherche":{"conversation":["wapt","glpi-pilot"],"exemple":{"op":"ask","question":"Résume le parc WAPT et cherche dans GLPI Pilot les tickets sur « impression ».","tools":true},"confirmation":"wait puis vérifier app, compte et paramètres avant approve id ou cancel."},
+        "pilotage":"En session, pilot reçoit une question, pilot_plan des étapes typées. Pour choice utiliser choose id index (à partir de zéro), pour review utiliser approve id, ou cancel pour arrêter.",
         "affichage":"desktop et view avec customize, save ou restore pour le démarrage, save_preset et load_preset avec slot de 1 à 3 pour les présentations locales.",
         "moteur":"Local par défaut. En session, engine accepte local ou private, ce dernier uniquement sur une conversation vierge avec confirmed=true et un adaptateur privé configuré.",
         "entrée":"run et session lisent une requête JSON par ligne sur stdin. run ouvre les produits des commandes catalog, call et plan. Les confirmations nécessitent session.",
         "opérations":[
             "help","products","link app [catalog]","links","source app","catalog app [offset]","unlink app",
             "new apps","chats [offset]","select index","turn index [part]","clear","ask question tools",
-            "engine mode confirmed","desktop","view change","journal [offset]","call app name args","plan steps","status","wait","approve id","cancel","draft app text confirmed","quit"
+            "pilot question","pilot_plan steps","choose id index","engine mode confirmed","desktop","view change","journal [offset]","call app name args","plan steps","status","wait","approve id","cancel","draft app text confirmed","quit"
         ],
         "session":[{"op":"link","app":"Exemple","catalog":true},{"op":"new","apps":["Exemple"]},
             {"op":"call","app":"Exemple","name":"inventory.count","args":{}},{"op":"wait"}],
@@ -163,6 +174,11 @@ impl Assistant {
     }
     fn status(&self) -> Result<Value> {
         if let Some(task) = &self.task {
+            if let Stage::Calls(exec) = &task.stage
+                && let Some(choice) = exec.run.choice()
+            {
+                return Ok(json!({"state":"choice","thread":task.thread,"choice":choice}));
+            }
             if let Stage::Calls(exec) = &task.stage
                 && let Some(item) = exec.review()
             {
@@ -266,6 +282,18 @@ impl Assistant {
                 }
                 self.chats[self.desktop.current].input = question;
                 self.ask(tools)?;
+                return self.status();
+            }
+            Pilot { question } => {
+                self.pilot(question)?;
+                return self.status();
+            }
+            PilotPlan { steps } => {
+                self.pilot_plan(plan::Plan { steps })?;
+                return self.status();
+            }
+            Choose { id, index } => {
+                self.choose(id, index)?;
                 return self.status();
             }
             Call { app, name, args } => {
@@ -385,6 +413,10 @@ pub fn console(line: &[u8]) -> Result<Request> {
             app: app.to_string(),
             name: name.to_string(),
             args: Args::new(),
+        },
+        ["choose", id, index] => Choose {
+            id: id.parse().map_err(|_| INVALID)?,
+            index: index.parse().map_err(|_| INVALID)?,
         },
         ["approve", id] => Approve {
             id: id.parse().map_err(|_| INVALID)?,

@@ -303,3 +303,221 @@ fn product_specific_limits_are_checked_before_sending() {
     assert!(core.approve(1).is_err());
     assert!(glpi.calls.try_recv().is_err());
 }
+
+fn interactive() -> (Assistant, Peer, Peer) {
+    let mut core = Assistant::new(vec![]);
+    let glpi = attach(
+        &mut core,
+        "glpi-pilot",
+        json!([
+            {"name":"tickets.open","effect":"navigate","params":{"id":"integer"},"description":"Afficher la fiche choisie"},
+            {"name":"tickets.requester","effect":"read","params":{"id":"integer"},"description":"Compte du demandeur du ticket affiché, champ /login"},
+            {"name":"unsafe","effect":"write","params":{},"description":"Modifier"}
+        ]),
+    );
+    let wapt = attach(
+        &mut core,
+        "WAPT",
+        json!([
+            {"name":"inventory.by_user","effect":"read","params":{"user":"text"},"description":"Postes du compte exact dans /machines avec /id et /name"},
+            {"name":"inventory.open","effect":"navigate","params":{"id":"text"},"description":"Afficher la fiche du poste choisi"}
+        ]),
+    );
+    core.new_chat();
+    (core, glpi, wapt)
+}
+
+fn route() -> Plan {
+    serde_json::from_value(json!({"steps":[
+        {"id":"ticket","app":"glpi-pilot","name":"tickets.open","args":{"id":42}},
+        {"id":"person","app":"glpi-pilot","name":"tickets.requester","args":{"id":42}},
+        {"id":"list","app":"WAPT","name":"inventory.by_user","args":{"user":{"from":"person","pointer":"/login"}}},
+        {"id":"card","app":"WAPT","name":"inventory.open","args":{"id":{"from":"list","pointer":"/machines","pick":{"value":"/id","label":"/name"}}}}
+    ]})).unwrap()
+}
+
+fn confirm(core: &mut Assistant, peer: &Peer, name: &str) -> Call {
+    let r = core.request(Request::Status {}).unwrap();
+    assert_eq!(r["state"], "review");
+    assert_eq!(r["call"]["name"], name);
+    assert!(peer.calls.try_recv().is_err());
+    let id = r["call"]["id"].as_u64().unwrap();
+    core.request(Request::Approve { id }).unwrap();
+    peer.called()
+}
+
+fn start_route(core: &mut Assistant, glpi: &Peer, wapt: &Peer) -> Call {
+    core.request(Request::PilotPlan {
+        steps: route().steps,
+    })
+    .unwrap();
+    let open = confirm(core, glpi, "tickets.open");
+    assert_eq!(open.args["id"], 42);
+    assert!(wapt.calls.try_recv().is_err());
+    glpi.reply(&open, true, json!({"opened":true}));
+    let account = confirm(core, glpi, "tickets.requester");
+    glpi.reply(&account, true, json!({"login":"TEST\\personne-fictive"}));
+    let list = confirm(core, wapt, "inventory.by_user");
+    assert_eq!(list.args["user"], "TEST\\personne-fictive");
+    list
+}
+
+#[test]
+fn operator_selects_the_device_and_the_window_must_acknowledge() {
+    let (mut core, glpi, wapt) = interactive();
+    let list = start_route(&mut core, &glpi, &wapt);
+    wapt.reply(
+        &list,
+        true,
+        json!({"machines":[{"name":"Fixe","id":"demo-a"},{"name":"Portable","id":"demo-b"}]}),
+    );
+    let state = core.request(Request::Wait {}).unwrap();
+    assert_eq!(state["state"], "choice");
+    assert_eq!(state["choice"]["labels"], json!(["Fixe", "Portable"]));
+    let id = state["choice"]["id"].as_u64().unwrap();
+    assert!(
+        core.request(Request::Choose {
+            id: id - 1,
+            index: 0
+        })
+        .is_err()
+    );
+    assert!(core.request(Request::Choose { id, index: 2 }).is_err());
+    assert!(core.request(Request::Approve { id }).is_err());
+    core.request(Request::Choose { id, index: 1 }).unwrap();
+    assert!(core.request(Request::Choose { id, index: 0 }).is_err());
+    let open = confirm(&mut core, &wapt, "inventory.open");
+    assert_eq!(open.args["id"], "demo-b");
+    assert!(open.id > id);
+    wapt.reply(&open, true, json!({"opened":true}));
+    let reply = core.request(Request::Wait {}).unwrap();
+    assert_eq!(reply["state"], "done");
+    assert!(reply["answer"].as_str().unwrap().contains("inventory.open"));
+    assert!(reply["results"].is_null());
+    let log = core.request(Request::Journal { offset: 0 }).unwrap();
+    assert_eq!(log["total"], 8);
+    assert_eq!(log["entries"][0]["plan"], log["entries"][7]["plan"]);
+    for private in ["personne-fictive", "demo-a", "demo-b", "Portable"] {
+        assert!(!log.to_string().contains(private) && !reply.to_string().contains(private));
+    }
+}
+
+#[test]
+fn cancellation_missing_target_or_failed_navigation_halts_the_plan() {
+    for result in [
+        json!({"opened":false}),
+        json!({"focused":true}),
+        json!({}),
+        Value::Null,
+    ] {
+        let (mut core, glpi, wapt) = interactive();
+        core.pilot_plan(route()).unwrap();
+        let open = confirm(&mut core, &glpi, "tickets.open");
+        glpi.reply(&open, true, result);
+        assert!(core.request(Request::Status {}).is_err());
+        assert!(glpi.calls.try_recv().is_err() && wapt.calls.try_recv().is_err());
+        assert!(core.chats[0].turns.is_empty());
+    }
+    for machines in [
+        json!([]),
+        json!([{"id":"a","name":"Fixe"},{"id":"b","name":"Fixe"}]),
+        json!([{"id":7}]),
+        json!([{"id":"a"}]),
+        json!([{"id":"a","name":"Fixe"},{"id":"a","name":"Portable"}]),
+        json!([{"id":"a","name":"Écran"},{"id":"b","name":" écran "}]),
+    ] {
+        let (mut core, glpi, wapt) = interactive();
+        let list = start_route(&mut core, &glpi, &wapt);
+        wapt.reply(&list, true, json!({"machines":machines}));
+        assert!(core.request(Request::Status {}).is_err());
+        assert!(wapt.calls.try_recv().is_err());
+    }
+    for revoke in [true, false] {
+        let (mut core, glpi, wapt) = interactive();
+        let list = start_route(&mut core, &glpi, &wapt);
+        wapt.reply(
+            &list,
+            true,
+            json!({"machines":[{"name":"Unique","id":"demo"}]}),
+        );
+        let state = core.request(Request::Status {}).unwrap();
+        assert_eq!(state["state"], "review");
+        let id = state["call"]["id"].as_u64().unwrap();
+        if revoke {
+            glpi.input.send(Event::Revoke { v: 1 }).unwrap();
+        } else {
+            core.request(Request::Cancel {}).unwrap();
+        }
+        assert!(core.request(Request::Approve { id }).is_err());
+        assert!(wapt.calls.try_recv().is_err());
+    }
+}
+
+#[test]
+fn requester_cannot_be_routed_to_another_action_or_a_different_ticket() {
+    let (mut core, glpi, wapt) = interactive();
+    let mut changed = route();
+    changed.steps[1].args.insert("id".into(), json!(99));
+    assert!(core.pilot_plan(changed).is_err());
+    let mut leak = route();
+    leak.steps[3]
+        .args
+        .insert("id".into(), json!({"from":"person","pointer":"/login"}));
+    assert!(core.pilot_plan(leak).is_err());
+    assert!(core.execute(route()).is_err());
+    let mut guessed = route();
+    guessed.steps.remove(1);
+    guessed.steps[1].args.insert("user".into(), json!("42"));
+    assert!(core.pilot_plan(guessed).is_err());
+    let mut first = route();
+    first.steps[3].args.insert(
+        "id".into(),
+        json!({"from":"list","pointer":"/machines/0/id"}),
+    );
+    assert!(core.pilot_plan(first).is_err());
+    for login in ["42", "Nom affiché", "compte", "a@b@c"] {
+        let mut p = route();
+        let mut step = p.steps.remove(2);
+        step.args.insert("user".into(), json!(login));
+        assert!(
+            handoff::validate_call(
+                "WAPT",
+                &Call {
+                    v: 1,
+                    id: 1,
+                    op: "call".into(),
+                    revision: 2,
+                    name: step.name,
+                    args: step.args
+                }
+            )
+            .is_err()
+        );
+    }
+    let mut write = route();
+    write.steps.push(Step {
+        id: "edit".into(),
+        name: "unsafe".into(),
+        args: Args::new(),
+        after: vec![],
+        app: "glpi-pilot".into(),
+    });
+    assert!(core.pilot_plan(write).is_err());
+    assert!(glpi.calls.try_recv().is_err() && wapt.calls.try_recv().is_err());
+    let q = Question {
+        v: 1,
+        question: "Montre le poste du demandeur du ticket 42".into(),
+        sources: core.chats[0].sources.clone(),
+    };
+    let (offer, prompt) = Offer::pilot(&q, &core.links).unwrap();
+    let body = String::from_utf8(prompt).unwrap();
+    for forbidden in ["unsafe", "CompteTest", "Administrateur", "Extrait", "Démo"] {
+        assert!(!body.contains(forbidden))
+    }
+    assert!(
+        offer
+            .parse(&serde_json::to_string(&route()).unwrap())
+            .is_ok()
+    );
+    assert!(Offer::build(&q, &[], &core.links).unwrap().is_none());
+}

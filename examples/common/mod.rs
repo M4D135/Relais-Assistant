@@ -61,6 +61,7 @@ pub fn serve(app: &str) {
         json!([
             {"name":"inventory.count","description":"Compter les appareils fictifs","effect":"read","params":{}},
             {"name":"inventory.summary","description":"Résumer le parc fictif","effect":"read","params":{}},
+            {"name":"view.open","description":"Simuler la consultation d’une rubrique fictive","effect":"navigate","params":{"section":"text"}},
             {"name":"tickets.search","description":"Chercher dans les incidents résolus fictifs","effect":"read","params":{"query":"text"}}
         ])
     } else {
@@ -136,6 +137,15 @@ pub fn serve(app: &str) {
                     }
                     "tickets.search" => json!([]),
                     "workspace.sections" => json!(["Matériel", "Retours"]),
+                    "view.open"
+                        if app == "Exemple"
+                            && matches!(
+                                call.args["section"].as_str(),
+                                Some("Matériel" | "Retours")
+                            ) =>
+                    {
+                        json!({"opened":true})
+                    }
                     "preview" => json!({"quantity":call.args["count"]}),
                     _ => Value::Null,
                 };

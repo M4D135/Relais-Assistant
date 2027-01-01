@@ -134,6 +134,7 @@ impl Window {
         let mut send = input.has_focus()
             && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         let mut cancel = false;
+        let mut pilot = false;
         let mut clear = false;
         let commands = self
             .core
@@ -155,6 +156,9 @@ impl Window {
             } else {
                 ui.add_enabled_ui(!chat.input.trim().is_empty(),|ui|{
                     send|=chrome::button(ui,chrome::Icon::Send,"Demander",chrome::Tone::Solid).clicked();
+                    if self.use_tools && self.core.links.iter().any(|link|chat.sources.contains(&link.source) && link.catalog.commands(now()).any(|c|c.effect==Effect::Navigate)) {
+                        pilot=ui.button("Piloter").on_hover_text("Proposer un parcours dans les fenêtres liées. Chaque navigation nécessite votre accord.").clicked()
+                    }
                 });
             }
             for s in &chat.sources {
@@ -179,6 +183,12 @@ impl Window {
         } else if clear {
             self.filter.clear();
             let _ = self.core.clear();
+        } else if pilot {
+            let index = self.core.desktop.current;
+            match self.core.pilot(self.core.chats[index].input.trim().into()) {
+                Ok(()) => self.core.chats[index].input.clear(),
+                Err(e) => self.core.notice = e.into(),
+            }
         } else if send && let Err(e) = self.core.ask(self.use_tools) {
             self.core.notice = e.into()
         }
@@ -485,6 +495,16 @@ impl eframe::App for Window {
 impl Window {
     fn render(&mut self, ctx: &egui::Context) {
         let colors = palette(ctx.theme() == egui::Theme::Dark);
+        if self.core.piloting()
+            && (self.nav.masked
+                || ctx.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                        || input.modifiers.command && input.key_pressed(egui::Key::L)
+                }))
+        {
+            self.core
+                .cancel("Pilotage arrêté. Vérifiez les commandes déjà transmises.");
+        }
         self.core.poll();
         if self.core.epoch != self.nav.epoch {
             self.nav.epoch = self.core.epoch;
@@ -503,7 +523,7 @@ impl Window {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         let review = match self.core.task.as_ref().map(|t| &t.stage) {
-            Some(Stage::Calls(exec)) => exec.review().is_some(),
+            Some(Stage::Calls(exec)) => exec.review().is_some() || exec.run.choice().is_some(),
             _ => false,
         };
         if !self.nav.masked
@@ -530,6 +550,9 @@ impl Window {
         self.apply_display(ctx);
         self.header(ctx, active);
         if self.nav.masked {
+            if self.core.piloting() {
+                self.core.cancel("Pilotage arrêté.");
+            }
             self.core.desktop.detached.clear();
             self.core.desktop.projections.clear();
             ctx.request_repaint();
@@ -664,6 +687,30 @@ impl Window {
             }
         }
         if review
+            && let Some(Stage::Calls(exec)) = self.core.task.as_ref().map(|t| &t.stage)
+            && let Some(choice) = exec.run.choice()
+        {
+            let id = choice.id;
+            let mut selected = None;
+            let mut stop = false;
+            egui::Window::new("Choisir une cible").collapsible(false).default_width(430.).show(ctx,|ui|{
+                ui.heading(format!("{} · {}",product_name(&choice.app),choice.name));
+                ui.label("Plusieurs résultats correspondent. Sélectionnez une ligne pour vérifier la commande avant l’envoi.");
+                egui::ScrollArea::vertical().max_height(280.).show(ui,|ui|{
+                    for (n,label) in choice.labels.iter().enumerate(){
+                        if ui.button(format!("{} · {label}",n+1)).clicked(){selected=Some(n)}
+                    }
+                });
+                stop=ui.button("Arrêter le plan").clicked();
+            });
+            if stop {
+                self.core.cancel("Pilotage arrêté.")
+            } else if let Some(n) = selected
+                && let Err(e) = self.core.choose(id, n)
+            {
+                self.core.cancel(e)
+            }
+        } else if review
             && let Some(task) = &mut self.core.task
             && let Stage::Calls(exec) = &mut task.stage
             && let Some(item) = exec.review()
@@ -677,6 +724,10 @@ impl Window {
                     ui.label(format!("{} · {} · {}",effect_label(item.effect),link.catalog.account,link.catalog.role));
                 }
                 ui.label(&task.question.question);
+                if item.effect==Effect::Navigate{ui.strong("L’application va changer de vue. Vous gardez la main sur sa fenêtre.");}
+                if item.call.name=="tickets.requester" {
+                    ui.strong("Lire le compte du demandeur du ticket affiché pour rechercher ses postes dans WAPT. L’envoi à WAPT nécessitera votre accord séparé.");
+                }
                 ui.label("Vérifiez les valeurs transmises, y compris celles provenant des autres applications. Toute action sensible doit encore être confirmée dans le produit.");
                 egui::ScrollArea::vertical().max_height(240.).show(ui,|ui|{
                     for (key,value) in &item.call.args{
@@ -685,7 +736,7 @@ impl Window {
                     }
                 });
                 ui.horizontal_wrapped(|ui|{
-                    cancel=ui.button("Arrêter le plan").clicked();
+                    cancel=ui.button("Arrêter le plan").on_hover_text("Échap interrompt aussi le pilotage.").clicked();
                     approve=ui.button(format!("Transmettre à {}",product_name(&item.app))).clicked();
                 });
             });
@@ -779,6 +830,59 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn escape_returns_control_while_choosing_an_authorized_target() {
+        let (mut core, tx, rx) = crate::controller::fixture();
+        let plan=serde_json::from_value(serde_json::json!({"steps":[
+             {"id":"a","app":"Demo","name":"list","args":{}},
+             {"id":"b","app":"Demo","name":"view.open","args":{"name":{"from":"a","pointer":"","pick":{"label":"","value":""}}}}
+        ]})).unwrap();
+        core.pilot_plan(plan).unwrap();
+        core.poll();
+        let call: Call = serde_json::from_slice(&rx.try_recv().unwrap()).unwrap();
+        tx.send(Event::Result {
+            v: 1,
+            id: call.id,
+            revision: call.revision,
+            ok: true,
+            value: serde_json::json!(["A", "B"]),
+        })
+        .unwrap();
+        let mut window = Window {
+            core,
+            nav: Default::default(),
+            transfer: None,
+            use_tools: true,
+            filter: String::new(),
+            form: None,
+        };
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let _ = ctx.run(Default::default(), |ctx| window.render(ctx));
+        }
+        assert_eq!(
+            window
+                .core
+                .request(crate::commands::Request::Status {})
+                .unwrap()["state"],
+            "choice"
+        );
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+                ..Default::default()
+            },
+            |ctx| window.render(ctx),
+        );
+        assert!(window.core.task.is_none() && rx.try_recv().is_err());
+        assert_eq!(window.core.links.len(), 1);
+    }
     #[test]
     fn review_and_revocation_render_at_both_window_sizes() {
         let (core, tx, rx) = crate::controller::fixture();

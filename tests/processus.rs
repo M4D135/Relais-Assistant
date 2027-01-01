@@ -519,3 +519,49 @@ fn wapt_registration_checks_hash_and_preserves_existing_profile() {
     assert_eq!(catalog[0]["value"]["commands"].as_array().unwrap().len(), 3);
     assert!(!result[0].to_string().contains("executable"));
 }
+
+#[test]
+#[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
+fn agent_proposes_a_cross_product_view_operator_picks_and_confirms() {
+    let rig = Rig::new();
+    fs::write(
+        rig.0.join("moteur.json"),
+        json!([Rig::config("Moteur")]).to_string(),
+    )
+    .unwrap();
+    let replies = rig.run(
+        &["session"],
+        r#"link Exemple
+link Atelier
+new Exemple Atelier
+{"op":"engine","mode":"private","confirmed":true}
+{"op":"pilot","question":"Ouvre dans Exemple une rubrique de l’Atelier."}
+wait
+choose 2 1
+wait
+approve 3
+wait
+journal
+quit
+"#,
+        0,
+    );
+    assert_eq!(replies[5]["value"]["state"], "choice");
+    assert_eq!(
+        replies[5]["value"]["choice"]["labels"],
+        json!(["Matériel", "Retours"])
+    );
+    assert_eq!(replies[7]["value"]["state"], "review");
+    assert_eq!(replies[7]["value"]["call"]["args"]["section"], "Retours");
+    assert_eq!(replies[9]["value"]["state"], "done");
+    assert!(
+        replies[9]["value"]["answer"]
+            .as_str()
+            .unwrap()
+            .contains("view.open")
+    );
+    assert_eq!(replies[10]["value"]["total"], 4);
+    for reply in &replies[9..] {
+        assert!(!reply.to_string().contains("Retours"))
+    }
+}

@@ -149,6 +149,28 @@ Les 1 à 32 étapes ont des identifiants uniques. `after` et `from` ne peuvent d
 
 Le moteur peut proposer un plan à partir des outils de la conversation. Une proposition vide demande une réponse sans appel. Seuls les outils présentés au modèle sont recevables. Relais classe les commandes par mot-clé, alterne les produits et conserve au plus 64 candidats par produit dans la limite de 8 192 octets. L’accès direct au catalogue reste disponible. La synthèse reçoit les résultats comme données. Si elle échoue ou dépasse le contexte, les résultats restent consultables. Aucun texte généré n’est interprété comme une commande système.
 
+### Pilotage des fenêtres
+
+Cette fonction est postérieure à la compilation de lecture `5e771c81`. Les ZIP de cette recette conservent leurs catalogues de lecture. Une application doit annoncer de vraies commandes `navigate` pour permettre de piloter sa fenêtre. Les commandes de placement `view` restent propres au bureau de Relais. Aucun pilotage par coordonnées, script ou service réseau.
+
+Avec **Piloter** ou `{"op":"pilot","question":"Ouvre dans Exemple une rubrique de l’Atelier."}` en session, le moteur local ou privé reçoit la consigne et les descriptions de commandes de la conversation. Le contrôleur exclut les extraits, l’historique, les comptes des sessions et les résultats du plan. Le modèle propose un graphe. Le contrôleur vérifie chaque étape contre le catalogue actif. Avec `pilot_plan`, l’opérateur fournit le graphe directement. Dans les deux cas, les opérations sont limitées à `read` et `navigate`, avec au moins une navigation. Elles restent séquentielles, même entre applications.
+
+Exemple à essayer en session avec les deux programmes fictifs Exemple et Atelier. Cette démo simule l’accusé d’affichage.
+
+```text
+link Exemple
+link Atelier
+new Exemple Atelier
+{"op":"pilot_plan","steps":[{"id":"list","app":"Atelier","name":"workspace.sections","args":{}},{"id":"show","app":"Exemple","name":"view.open","args":{"section":{"from":"list","pointer":"","pick":{"value":"","label":""}}}}]}
+wait
+```
+
+- `pick` désigne un tableau par le pointeur `pointer`. Les deux chemins `value` et `label` sont relatifs à chaque ligne. Par exemple, `{"from":"stock","pointer":"/machines","pick":{"value":"/id","label":"/name"}}`. Utiliser des libellés distincts et non sensibles. Chaque cible doit posséder une valeur unique. Un accès direct par indice est refusé.
+- Une liste vide arrête le parcours. La cible unique passe à la vérification. Entre 2 et 100 résultats, `state: "choice"` présente les libellés. Répondre par `choose ID INDEX` avec `choice.id` et un index à partir de zéro, puis `wait`. La sélection reste la même pour les références au même tableau dans le plan.
+- Le choix ne vaut pas confirmation. Au stade `review`, contrôler l’application, le compte, la commande et ses paramètres résolus. Accepter avec `approve ID` pour cet appel seulement, puis `wait`, ou arrêter avec `cancel`. L’application doit encore contrôler les droits, la cible et l’état de sa fenêtre. Les actions déjà acceptées restent à vérifier dans le produit.
+- Une navigation exige `ok: true` et un résultat `{"opened":true}` pour une vue affichée ou `{"focused":true}` pour la prise de focus. Répondre par un refus si le système rejette la demande, si la cible n’est pas effectivement affichée ou si le changement risque de perdre une saisie. Au moindre refus le parcours s’arrête. Le compte rendu final conserve les noms des opérations confirmées, sans les données de travail.
+- Le rapprochement facultatif par demandeur réserve `tickets.requester` à un ticket déjà affiché par `tickets.open` avec le même `id`. Seul `inventory.by_user` de WAPT peut consommer son champ `/login` après validation. GLPI Pilot doit attester le compte unique et son domaine, obtenir le consentement ponctuel et supprimer cette capacité du catalogue si la source est ambiguë. Un libellé, un matricule ou un numéro GLPI ne suffit pas. Le compte doit être qualifié par son domaine. Pour ce parcours, la commande suivante `inventory.open` reçoit le champ `/id` par `pick` sur `/machines`, avec le libellé `/name`. Le produit destinataire doit vérifier la correspondance exacte et les droits sur la fiche. Ces capacités ne sont pas garanties par le protocole v1.
+
 ## Console et API Rust
 
 Le protocole de console est distinct des messages v1 échangés avec les produits. L’API Rust expose `commands::Request`, `controller::Assistant::request` et `Assistant::poll`. Le registre de chaque produit, les validations et l’exécution sont communs avec la fenêtre. Une intégration Rust continue à appeler `poll` pendant les périodes d’inactivité.
@@ -186,6 +208,8 @@ Attendre `state: "review"`, vérifier `app`, `effect`, `call.name` et `call.args
 | `new`, `chats`, `select`, `clear` | Liste `apps` pour la nouvelle conversation, liste des conversations par 25 avec `offset`, sélection par `index` à partir de zéro ou effacement de la conversation courante. |
 | `engine` | `mode` parmi `local` et `private`, booléen `confirmed` obligatoire. Le mode privé exige `true`. |
 | `ask` | `question` et booléen `tools` pour inclure ou exclure la planification. |
+| `pilot`, `pilot_plan` | Consigne `question` pour le moteur ou `steps` validées directement, en session. |
+| `choose` | Identifiant du choix `id` et position `index`, à partir de zéro. |
 | `call`, `plan` | `app`, `name`, `args` pour un appel, ou `steps` pour un plan. Seules les sources de la conversation sont admises. |
 | `status`, `wait`, `approve`, `cancel` | État immédiat, attente du prochain arrêt, confirmation par `id` ou annulation. Une seule tâche à la fois, plusieurs produits par tâche. |
 | `turn` | `index` d’échange à partir de zéro. Pour une réponse découpée, concaténer les `chunk` des `part` successives à partir de zéro jusqu’à `last: true` puis lire le JSON. Utiliser une session pour conserver les résultats longs. |

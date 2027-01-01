@@ -22,6 +22,15 @@ pub struct Execution {
 }
 impl Execution {
     pub fn start(plan: Plan, sources: &[Source], links: &[Link]) -> Result<Self> {
+        Self::build(plan, sources, links, false)
+    }
+    pub(crate) fn build(
+        plan: Plan,
+        sources: &[Source],
+        links: &[Link],
+        pilot: bool,
+    ) -> Result<Self> {
+        crate::support::handoff::check(&plan, links, pilot)?;
         let catalogs = links
             .iter()
             .filter(|l| sources.contains(&l.source))
@@ -33,7 +42,11 @@ impl Execution {
             .map(|s| (s.id.clone(), s.app.clone(), s.name.clone()))
             .collect();
         Ok(Self {
-            run: plan.start(&catalogs, now())?,
+            run: if pilot {
+                plan.start_pilot(&catalogs, now())?
+            } else {
+                plan.start(&catalogs, now())?
+            },
             reviews: VecDeque::new(),
             labels,
         })
@@ -56,14 +69,21 @@ impl Execution {
         mut started: impl FnMut(&str, &Call),
     ) -> Result<()> {
         for link in links {
+            if self.run.choice().is_some() {
+                break;
+            }
             if link.busy() {
                 continue;
             }
             let app = &link.source.app;
             let id = serial.checked_add(1).ok_or(INVALID)?;
             let Some(call) = self.run.next(app, &link.catalog, now(), id)? else {
+                if self.run.choice().is_some() {
+                    *serial = id;
+                }
                 continue;
             };
+            crate::support::handoff::validate_call(app, &call)?;
             *serial = id;
             let effect = link.catalog.get(now(), &call.name)?.effect;
             started(app, &call);
@@ -78,6 +98,13 @@ impl Execution {
             }
         }
         Ok(())
+    }
+    pub(crate) fn summary(&self) -> String {
+        self.labels
+            .iter()
+            .map(|(_, app, name)| format!("{} · {name} · confirmé", crate::support::label(app)))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
     pub fn report(&self) -> Result<Value> {
         if !self.run.finished() {
@@ -104,6 +131,18 @@ impl Offer {
         history: &[Exchange],
         links: &[Link],
     ) -> Result<Option<(Self, Vec<u8>)>> {
+        Self::collect(q, history, links, false)
+    }
+    pub(crate) fn pilot(q: &Question, links: &[Link]) -> Result<(Self, Vec<u8>)> {
+        Self::collect(q,&[],links,true)?.filter(|(offer,_)|offer.0.iter().any(|(_,c)| c.effect==Effect::Navigate))
+            .ok_or("Aucune navigation disponible dans les applications liées. Vérifiez le catalogue et vos droits.")
+    }
+    fn collect(
+        q: &Question,
+        history: &[Exchange],
+        links: &[Link],
+        pilot: bool,
+    ) -> Result<Option<(Self, Vec<u8>)>> {
         let keywords: Vec<_> = q
             .question
             .to_lowercase()
@@ -126,8 +165,10 @@ impl Offer {
         for link in links.iter().filter(|l| q.sources.contains(&l.source)) {
             let mut ranked = Vec::new();
             for c in link.catalog.commands(now()).filter(|c| {
-                if support {
-                    c.effect == Effect::Read
+                if pilot {
+                    matches!(c.effect, Effect::Read | Effect::Navigate)
+                } else if support {
+                    c.effect == Effect::Read && crate::support::model_read(&c.name)
                 } else {
                     c.effect != Effect::Unavailable
                 }
@@ -139,6 +180,18 @@ impl Offer {
             ranked.sort_by_key(|r| r.0);
             groups.push((&link.source.app, ranked));
         }
+        let instruction;
+        let prompt_source = if pilot {
+            // Le plan dépend du catalogue et de la consigne. Ni extrait ni historique.
+            instruction = Question {
+                v: 1,
+                question: q.question.clone(),
+                sources: Vec::new(),
+            };
+            &instruction
+        } else {
+            q
+        };
         let mut offered = Vec::new();
         let mut prompt = None;
         for i in 0..64 {
@@ -147,7 +200,7 @@ impl Offer {
                     continue;
                 };
                 offered.push(((*app).clone(), (*cmd).clone()));
-                match q.with_data(history, "outils", &offered) {
+                match prompt_source.with_data(history, "outils", &offered) {
                     Ok(data) => prompt = Some(data),
                     Err(_) => {
                         offered.pop();

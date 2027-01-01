@@ -21,6 +21,27 @@ fn main() {
     let question = context["question"].as_str().unwrap_or_default();
     let result = &context["résultats"][0]["value"];
     let text = match (input["plan"].as_bool(), question) {
+        (Some(true), "Ouvre dans Exemple une rubrique de l’Atelier.") => {
+            if context["sources"] != json!([])
+                || context["historique"] != json!([])
+                || raw.contains("Matériel")
+                || raw.contains("Retours")
+                || raw.contains("publication")
+                || !context["outils"].as_array().is_some_and(|tools| {
+                    tools.iter().any(|pair| {
+                        pair[0] == "Exemple"
+                            && pair[1]["name"] == "view.open"
+                            && pair[1]["effect"] == "navigate"
+                    })
+                })
+            {
+                return;
+            }
+            json!({"steps":[
+                 {"id":"list","app":"Atelier","name":"workspace.sections","args":{}},
+                 {"id":"show","app":"Exemple","name":"view.open","args":{"section":{"from":"list","pointer":"","pick":{"value":"","label":""}}}}
+            ]}).to_string()
+        }
         (Some(true), "Que faut-il contrôler dans WAPT ?") => {
             if context["sources"].as_array().is_none_or(|a| a.len() != 1)
                 || context["sources"][0]["application"] != "wapt"

@@ -1,4 +1,5 @@
 //! Lectures du parc et des tickets sans intermédiaire de génération.
+pub(crate) mod handoff;
 use crate::{
     link::Link,
     session::{
@@ -48,6 +49,10 @@ const SECTIONS: &str = "workspace.sections";
 const SEARCH: &str = "tickets.search";
 const TICKET: &str = "ticket.summary";
 
+// Le chat ne transmet pas les futurs résultats de rapprochement au modèle.
+pub(crate) fn model_read(name: &str) -> bool {
+    matches!(name, COUNT | SUMMARY | SECTIONS | SEARCH | TICKET)
+}
 pub(crate) fn valid_query(text: &str) -> bool {
     text.len() <= 110 && valid(text, 110) && !text.chars().any(char::is_control)
 }
