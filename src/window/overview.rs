@@ -160,7 +160,11 @@ fn frame(ui: &mut Ui, area: Rect, i: usize, focus: bool) -> bool {
         if detach.hovered() { accent } else { p.muted },
         15.,
     );
-    pen.hline(area.x_range(), area.top() + 33., Stroke::new(1., p.line));
+    pen.hline(
+        area.x_range(),
+        area.top() + 33.,
+        Stroke::new(1.0_f32, p.line),
+    );
     detach.clicked()
 }
 
@@ -258,7 +262,7 @@ impl Window {
                     card,
                     radius,
                     palette(ui.visuals().dark_mode).panel,
-                    Stroke::new(1., palette(ui.visuals().dark_mode).line),
+                    Stroke::new(1.0_f32, palette(ui.visuals().dark_mode).line),
                     StrokeKind::Inside,
                 );
             }
@@ -592,12 +596,17 @@ impl Window {
         let widths = columns.widths(width, [0.16, 0.39, 0.29, 0.16]);
         ui.spacing_mut().item_spacing.y = 0.;
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
-        ui.painter()
-            .rect(head, 4., p.bg, Stroke::new(1., p.line), StrokeKind::Inside);
+        ui.painter().rect(
+            head,
+            4.,
+            p.bg,
+            Stroke::new(1.0_f32, p.line),
+            StrokeKind::Inside,
+        );
         ui.painter().rect_stroke(
             Rect::from_center_size(head.left_center() + vec2(14., 0.), vec2(14., 14.)),
             2.,
-            Stroke::new(1., p.muted),
+            Stroke::new(1.0_f32, p.muted),
             StrokeKind::Inside,
         );
         let check = head.with_max_x(head.left() + 28.);
@@ -638,7 +647,7 @@ impl Window {
                 p.accent,
             );
             ui.painter()
-                .vline(x, head.y_range(), Stroke::new(1., p.line));
+                .vline(x, head.y_range(), Stroke::new(1.0_f32, p.line));
             if j == 0
                 && ui
                     .interact(
@@ -744,7 +753,7 @@ impl Window {
                     }
                     let text = &labels[j];
                     let cell = Rect::from_min_size(egui::pos2(x, r.top()), vec2(widths[j], height));
-                    pen.vline(x, cell.y_range(), Stroke::new(1., p.line));
+                    pen.vline(x, cell.y_range(), Stroke::new(1.0_f32, p.line));
                     if j == 2 && !chat.sources.is_empty() {
                         chrome::badge(ui, cell, text, chat.sources.len() > 1)
                     } else {

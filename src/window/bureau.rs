@@ -459,7 +459,7 @@ impl Window {
                         0.,
                         colors.bar,
                     );
-                    pen.vline(brand - 0.5, 0. ..=60., Stroke::new(1., colors.line));
+                    pen.vline(brand - 0.5, 0. ..=60., Stroke::new(1.0_f32, colors.line));
                     let m = space.left_center() + vec2(21., 0.);
                     let logo = Rect::from_center_size(m, vec2(34., 34.));
                     for j in 1..=4 {
@@ -527,7 +527,7 @@ impl Window {
                         ui.painter().rect_stroke(
                             keybox,
                             4.,
-                            Stroke::new(1., colors.line),
+                            Stroke::new(1.0_f32, colors.line),
                             StrokeKind::Inside,
                         );
                         ui.painter().text(
@@ -582,7 +582,7 @@ impl Window {
                                 r,
                                 9.,
                                 colors.bar,
-                                Stroke::new(1., colors.line),
+                                Stroke::new(1.0_f32, colors.line),
                                 StrokeKind::Inside,
                             );
                             chrome::icon(
@@ -687,7 +687,7 @@ impl Window {
                             r,
                             16.,
                             bg,
-                            Stroke::new(1., fg.gamma_multiply(0.35)),
+                            Stroke::new(1.0_f32, fg.gamma_multiply(0.35)),
                             StrokeKind::Inside,
                         );
                         ui.painter()
@@ -800,7 +800,7 @@ impl Window {
                     strip.with_max_y(strip.top() + 29.),
                     5.,
                     colors.panel,
-                    Stroke::new(1., colors.line),
+                    Stroke::new(1.0_f32, colors.line),
                     StrokeKind::Inside,
                 );
                 egui::menu::bar(ui, |ui| {

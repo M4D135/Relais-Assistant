@@ -568,7 +568,7 @@ impl Window {
                 .frame(
                     egui::Frame::new()
                         .fill(colors.bg)
-                        .stroke(egui::Stroke::new(1., colors.line)),
+                        .stroke(egui::Stroke::new(1.0_f32, colors.line)),
                 )
                 .exact_width(f32::from(preferences.sidebar_width))
                 .resizable(false)

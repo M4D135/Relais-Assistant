@@ -29,12 +29,16 @@ fn item(
             r,
             7.,
             if active { p.panel } else { p.bar },
-            Stroke::new(1., p.line),
+            Stroke::new(1.0_f32, p.line),
             StrokeKind::Inside,
         );
     }
     if active {
-        pen.vline(r.left() + 2., r.shrink(7.).y_range(), Stroke::new(3., fg));
+        pen.vline(
+            r.left() + 2.,
+            r.shrink(7.).y_range(),
+            Stroke::new(3.0_f32, fg),
+        );
     }
     chrome::icon(
         ui,
@@ -90,7 +94,7 @@ fn section(ui: &mut Ui, title: &str, open: bool) -> bool {
     if expanded {
         ui.painter().add(egui::Shape::line(
             vec![m - vec2(3., 1.), m + vec2(0., 2.), m + vec2(3., -1.)],
-            Stroke::new(1., color),
+            Stroke::new(1.0_f32, color),
         ));
     } else {
         chrome::icon(ui, m, Icon::Arrow, color, 12.)
@@ -134,7 +138,7 @@ fn workspace(ui: &mut Ui, kind: Icon, title: &str, sub: &str, active: bool, fg: 
         pen.rect_stroke(
             r,
             9.,
-            Stroke::new(1., p.accent.gamma_multiply(0.35)),
+            Stroke::new(1.0_f32, p.accent.gamma_multiply(0.35)),
             StrokeKind::Inside,
         );
     }
@@ -341,7 +345,7 @@ impl Window {
         }
         let y = ui.cursor().min.y;
         ui.painter()
-            .hline(ui.max_rect().x_range(), y, Stroke::new(1., p.line));
+            .hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, p.line));
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(10, 4))
             .show(ui, |ui| {

@@ -282,7 +282,7 @@ impl Grid {
                     r,
                     0.,
                     colors.bg,
-                    Stroke::new(1., colors.line),
+                    Stroke::new(1.0_f32, colors.line),
                     egui::StrokeKind::Inside,
                 );
                 draw_cell(ui, r, &format!("{label}{suffix}"), colors.accent);
@@ -360,7 +360,7 @@ impl Grid {
                             2 if c.effect == Effect::Read => colors.success,
                             _ => colors.ink,
                         };
-                        p.vline(x, cell.y_range(), Stroke::new(1., colors.line));
+                        p.vline(x, cell.y_range(), Stroke::new(1.0_f32, colors.line));
                         if j == 2 {
                             chrome::badge(ui, cell, text, c.effect == Effect::Read)
                         } else {

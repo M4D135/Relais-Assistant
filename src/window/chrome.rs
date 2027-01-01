@@ -290,7 +290,7 @@ pub(super) fn button(ui: &mut Ui, kind: Icon, label: &str, tone: Tone) -> Respon
             r,
             6.,
             bg,
-            Stroke::new(1., if hot { p.accent } else { line }),
+            Stroke::new(1.0_f32, if hot { p.accent } else { line }),
             StrokeKind::Inside,
         );
     }
@@ -351,11 +351,11 @@ pub(super) fn tab(ui: &mut Ui, kind: Icon, label: &str, active: bool, pinned: bo
         } else {
             p.bar
         },
-        Stroke::new(1., p.line),
+        Stroke::new(1.0_f32, p.line),
         StrokeKind::Inside,
     );
     if active {
-        pen.hline(r.x_range(), r.top() + 1., Stroke::new(2., p.accent));
+        pen.hline(r.x_range(), r.top() + 1., Stroke::new(2.0_f32, p.accent));
     }
     let start = r.left_center();
     icon(
@@ -384,7 +384,7 @@ pub(super) fn tab(ui: &mut Ui, kind: Icon, label: &str, active: bool, pinned: bo
         let m = r.right_center() - vec2(12., 0.);
         pen.add(egui::Shape::line(
             vec![m - vec2(3., 1.), m + vec2(0., 2.), m + vec2(3., -1.)],
-            Stroke::new(1., p.muted),
+            Stroke::new(1.0_f32, p.muted),
         ));
     }
     res.on_hover_cursor(egui::CursorIcon::Grab)
@@ -484,7 +484,7 @@ pub(super) fn card(ui: &Ui, pad: i8) -> egui::Frame {
     let p = palette(ui.visuals().dark_mode);
     egui::Frame::new()
         .fill(p.panel)
-        .stroke(Stroke::new(1., p.line))
+        .stroke(Stroke::new(1.0_f32, p.line))
         .inner_margin(pad)
         .corner_radius(12)
         .shadow(egui::epaint::Shadow {
