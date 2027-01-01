@@ -245,3 +245,38 @@ quit
 "#,2);
     assert_eq!(refused[0]["ok"], false);
 }
+
+#[test]
+#[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
+fn layout_is_explicit_local_and_content_free() {
+    let rig = Rig::new();
+    let file = rig.0.join("affichage.json");
+    let prefs = r#"{"op":"view","change":{"action":"customize","settings":{"order":[1,2,0],"split":[40,60],"theme":"dark","sidebar_right":true}}}"#;
+    let replies = rig.run(&["session"], &format!("{prefs}\nquit\n"), 0);
+    assert_eq!(replies[0]["ok"], true);
+    assert!(!file.exists());
+    let replies = rig.run(
+        &["session"],
+        &format!(
+            "link Exemple\nnew Exemple\ncall Exemple inventory.count\nwait\n{prefs}\n{}\nquit\n",
+            r#"{"op":"view","change":{"action":"save"}}"#
+        ),
+        0,
+    );
+    assert_eq!(replies[5]["ok"], true);
+    let bytes = fs::read_to_string(&file).unwrap();
+    let saved: Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(saved, replies[5]["value"]["settings"]);
+    assert!(!bytes.contains("Exemple") && !bytes.contains("inventory") && !bytes.contains("Démo"));
+    let next = rig.run(
+        &["session"],
+        concat!(
+            r#"{"op":"view","change":{"action":"restore"}}"#,
+            "\njournal\nquit\n"
+        ),
+        0,
+    );
+    assert_eq!(next[0]["value"]["settings"], saved);
+    assert_eq!(next[0]["value"]["current"], 0);
+    assert_eq!(next[1]["value"]["total"], 0);
+}

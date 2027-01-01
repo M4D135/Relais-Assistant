@@ -1,4 +1,5 @@
 //! Le bureau référence les conversations par index. Aucune copie des messages ou des droits.
+use crate::preferences::Preferences;
 use crate::session::{INVALID, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -38,9 +39,28 @@ impl Layout {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    Conversations,
+    Commands,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
+    Customize {
+        settings: Preferences,
+    },
+    Save {},
+    Restore {},
+    Overview {
+        enabled: bool,
+    },
+    Project {
+        panel: Panel,
+        open: bool,
+    },
     Select {
         index: usize,
     },
@@ -72,6 +92,8 @@ pub enum Change {
 #[derive(Clone, Serialize, PartialEq, Eq, Debug)]
 pub struct Desktop {
     pub current: usize,
+    pub settings: Preferences,
+    pub projections: BTreeSet<Panel>,
     pub tabs: Vec<usize>,
     pub pinned: BTreeSet<usize>,
     pub layout: Layout,
@@ -88,6 +110,8 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             current: 0,
+            settings: Preferences::default(),
+            projections: BTreeSet::new(),
             tabs: vec![0],
             pinned: BTreeSet::new(),
             layout: Layout::Single,
@@ -130,6 +154,28 @@ impl Desktop {
         use Change::*;
         let position = |index: usize| self.tabs.iter().position(|&i| i == index).ok_or(INVALID);
         match change {
+            Customize { settings } => self.settings = settings.checked()?,
+            Save {} => self.settings.save()?,
+            Restore {} => self.settings = Preferences::restore()?,
+            Overview { enabled } => {
+                if enabled && self.layout != Layout::Single {
+                    self.apply(
+                        Arrange {
+                            layout: Layout::Single,
+                            index: None,
+                        },
+                        count,
+                    )?;
+                }
+                self.settings.overview = enabled;
+            }
+            Project { panel, open } => {
+                if open {
+                    self.projections.insert(panel);
+                } else {
+                    self.projections.remove(&panel);
+                }
+            }
             Select { index } if index < count => self.select(index),
             Back {} => {
                 let i = self.back.pop().ok_or(INVALID)?;
@@ -141,14 +187,14 @@ impl Desktop {
                 self.back.push(self.current);
                 self.focus(i)
             }
-            Pin { index } => {
-                let pos = position(index)?;
-                self.tabs.remove(pos);
-                if !self.pinned.remove(&index) {
-                    self.tabs.insert(self.pinned.len(), index);
+            Pin { index } if index < count => {
+                if let Ok(pos) = position(index) {
+                    self.tabs.remove(pos);
+                }
+                let was_pinned = self.pinned.remove(&index);
+                self.tabs.insert(self.pinned.len(), index);
+                if !was_pinned {
                     self.pinned.insert(index);
-                } else {
-                    self.tabs.insert(self.pinned.len(), index)
                 }
             }
             Move { index, to }
@@ -208,6 +254,7 @@ impl Desktop {
                     count,
                 )?;
                 self.detached.clear();
+                self.projections.clear();
             }
             Detach { index } => {
                 position(index)?;

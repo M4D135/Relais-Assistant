@@ -164,7 +164,7 @@ Le journal local retient les 512 dernières entrées en mémoire. Chaque entrée
 
 ### Bureau partagé
 
-En mode session, `desktop` décrit les onglets ouverts, les onglets épinglés, les volets, l’index actif et les projections. `view` applique une modification typée avec les mêmes règles que dans la fenêtre. La CLI seule modifie l’état du bureau en mémoire sans ouvrir de fenêtre native.
+En mode session, `desktop` décrit les onglets ouverts, les onglets épinglés, les volets, l’index actif et les projections. `view` applique une modification typée avec les mêmes règles que dans la fenêtre. La CLI travaille sans fenêtre native. Seule l’action explicite `save` enregistre les préférences de présentation.
 
 ```json
 {"op":"new","apps":[]}
@@ -180,3 +180,20 @@ En mode session, `desktop` décrit les onglets ouverts, les onglets épinglés, 
 - `undo` restaure le dernier placement. `merge` réunit les volets et ferme les projections. `back` et `forward` parcourent l’historique de navigation.
 
 Le bureau référence les conversations en mémoire. Un changement de disposition n’envoie pas de commande au produit et ne recopie pas les messages. Les projections sont réservées à la lecture. Elles se ferment au masquage de l’affichage ou à la révocation d’une de leurs sources.
+
+### Présentation personnalisée
+
+La commande `desktop` décrit les préférences dans `settings`. L’action `customize` remplace cette structure. Les champs absents retrouvent leurs valeurs par défaut. Pour ne changer qu’un réglage, partir de la structure complète renvoyée par `desktop`. Le moteur de commandes valide les valeurs avant toute modification.
+
+```json
+{"op":"view","change":{"action":"overview","enabled":true}}
+{"op":"view","change":{"action":"customize","settings":{"order":[1,0,2],"split":[55,48],"theme":"light","commands":{"order":[1,0,2,3],"visible":[true,true,true,false]}}}}
+{"op":"view","change":{"action":"save"}}
+{"op":"view","change":{"action":"restore"}}
+```
+
+- `overview` choisit le trio d’assistance sur écran compatible. Le placement `arrange` avec `layout: "trio"` concerne trois conversations distinctes. Les projections de la liste et des commandes utilisent `project`, avec `panel` parmi `conversations` et `commands` et un booléen `open`.
+- `order` distribue les volets 0 (conversations), 1 (échange), 2 (commandes) entre la gauche, le haut à droite et le bas à droite. `split` indique la largeur à gauche et la hauteur en haut à droite en pourcentage, de 30 à 70. Les minima d’affichage limitent la taille effective.
+- `conversations` et `commands` contiennent la permutation `order` de 0 à 3 et les booléens `visible` indexés dans l’ordre d’origine. Les colonnes d’origine sont numéro, sujet, applications, échanges et, pour les commandes, nom, produit, effet, description. Le sujet et le nom de commande ne peuvent pas être masqués.
+- `theme` accepte `system`, `light` et `dark`. `sidebar_right` et `collapsed` sont des booléens. `sidebar_width` va de 175 à 340, `row_height` de 24 à 44, `tab_length` de 12 à 60. `catalog_slot` indique la position de l’onglet Catalogue à partir de zéro, limitée au nombre d’onglets visibles lors du rendu.
+- Les réglages sont conservés dans `affichage.json` à côté de l’exécutable. Les commandes de session ne restaurent le fichier que sur demande. La fenêtre le lit à l’ouverture. Aucun état de conversation ou d’autorisation dans ce fichier.

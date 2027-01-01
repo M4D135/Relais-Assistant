@@ -86,6 +86,7 @@ pub enum Request {
 pub fn help() -> Value {
     json!({
         "usage":["relais-assistant help","relais-assistant products","relais-assistant catalog APP","relais-assistant call APP NOM [--stdin]","relais-assistant plan","relais-assistant run","relais-assistant session","relais-assistant --ask","relais-assistant --link","relais-assistant --relais-ia-v1"],
+        "affichage":"desktop et view avec customize, save ou restore pour les préférences locales.",
         "moteur":"Local par défaut. En session, engine accepte local ou private, ce dernier uniquement sur une conversation vierge avec confirmed=true et un adaptateur privé configuré.",
         "entrée":"run et session lisent une requête JSON par ligne sur stdin. run ouvre les produits des commandes catalog, call et plan. Les confirmations nécessitent session.",
         "opérations":[

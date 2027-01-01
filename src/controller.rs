@@ -189,6 +189,7 @@ impl Assistant {
         let app = link.source.app;
         self.selected.retain(|s| s != &app);
         self.epoch += 1;
+        self.desktop.projections.clear();
         self.receipt = None;
         for (index, c) in self.chats.iter_mut().enumerate() {
             if c.forget(&app) {
@@ -464,6 +465,7 @@ impl Assistant {
             self.outcome = Ok(None)
         }
         self.epoch += 1;
+        self.desktop.projections.clear();
         self.desktop.detached.remove(&self.desktop.current);
         self.chats[self.desktop.current] = Conversation::default();
         Ok(())

@@ -3,7 +3,7 @@ use egui::{Button, Frame, Layout, Sense, Stroke, Ui, vec2};
 use std::collections::BTreeSet;
 
 type Key = (String, u64, String);
-type Row<'a> = (&'a Source, &'a Command);
+pub(super) type Row<'a> = (&'a Source, &'a Command);
 fn key((source, cmd): Row<'_>) -> Key {
     (source.app.clone(), source.revision, cmd.name.clone())
 }
@@ -11,10 +11,10 @@ fn key((source, cmd): Row<'_>) -> Key {
 pub(super) struct Grid {
     selected: BTreeSet<Key>,
     anchor: Option<Key>,
-    effect: Option<Effect>,
-    descending: bool,
-    column: usize,
-    thread: usize,
+    pub(super) effect: Option<Effect>,
+    pub(super) descending: bool,
+    pub(super) column: usize,
+    pub(super) thread: usize,
     pub(super) detail: bool,
 }
 impl Grid {
@@ -37,13 +37,14 @@ impl Grid {
         }
         self.detail = self.selected.len() == 1;
     }
-    fn filter(&self, rows: &mut Vec<Row<'_>>, search: &str) {
+    pub(super) fn filter(&self, rows: &mut Vec<Row<'_>>, search: &str) {
         let terms: Vec<_> = search.split_whitespace().map(str::to_lowercase).collect();
         rows.retain(|(source, c)| {
             self.effect.is_none_or(|e| c.effect == e)
                 && (terms.is_empty() || {
                     let label =
-                        format!("{} {} {}", source.app, c.name, c.description).to_lowercase();
+                        format!("{} {} {}", product_name(&source.app), c.name, c.description)
+                            .to_lowercase();
                     terms.iter().all(|word| label.contains(word))
                 })
         });
@@ -59,7 +60,7 @@ impl Grid {
             if self.descending { cmp.reverse() } else { cmp }
         });
     }
-    fn target<'a>(&self, rows: &[Row<'a>]) -> Option<Row<'a>> {
+    pub(super) fn target<'a>(&self, rows: &[Row<'a>]) -> Option<Row<'a>> {
         if self.selected.len() != 1 {
             return None;
         }
@@ -68,13 +69,13 @@ impl Grid {
             .find(|&r| self.selected.contains(&key(r)))
     }
 }
-fn details(ui: &mut Ui, (s, c): Row<'_>, busy: bool) -> bool {
+pub(super) fn details(ui: &mut Ui, (s, c): Row<'_>, busy: bool) -> bool {
     let colors = palette(ui.visuals().dark_mode);
     ui.colored_label(colors.accent, RichText::new(&c.name).strong());
     ui.label(&c.description);
     ui.separator();
     for (field, value) in [
-        ("Application", s.app.as_str()),
+        ("Application", product_name(&s.app)),
         ("Référence", &s.reference),
         ("Effet", effect_label(c.effect)),
     ] {
@@ -230,7 +231,7 @@ impl Window {
                     return
                 }
                 let identity=("commands",thread,&self.filter,grid.column,grid.descending,grid.effect.map(effect_label));
-                if let Some(row)=grid.table(ui,&rows,identity,busy){launch=Some(row)}
+                if let Some(row)=grid.table(ui,&rows,identity,busy,self.core.desktop.settings){launch=Some(row)}
             });
         if let Some((s, c)) = launch
             && active
@@ -243,23 +244,27 @@ impl Window {
 }
 
 impl Grid {
-    fn table<'a>(
+    pub(super) fn table<'a>(
         &mut self,
         ui: &mut Ui,
         rows: &[Row<'a>],
         identity: impl std::hash::Hash,
         busy: bool,
+        settings: crate::preferences::Preferences,
     ) -> Option<Row<'a>> {
         let colors = palette(ui.visuals().dark_mode);
         let width = ui.available_width();
-        let widths = [width * 0.34, width * 0.2, width * 0.2, width * 0.26];
+        let cols = settings.commands;
+        let height = f32::from(settings.row_height);
+        let widths = cols.widths(width, [0.34, 0.2, 0.2, 0.26]);
         let mut launch = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.;
-            for (i, label) in ["Commande", "Produit", "Effet", "Description"]
-                .iter()
-                .enumerate()
-            {
+            for i in cols.order {
+                if !cols.visible[i] {
+                    continue;
+                }
+                let label = ["Commande", "Produit", "Effet", "Description"][i];
                 let suffix = if self.column != i {
                     ""
                 } else if self.descending {
@@ -271,6 +276,7 @@ impl Grid {
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
                 });
+                ui.painter().rect_filled(r, 0., colors.bar);
                 draw_cell(ui, r, &format!("{label}{suffix}"), colors.accent);
                 if response.clicked() {
                     self.descending = self.column == i && !self.descending;
@@ -281,7 +287,7 @@ impl Grid {
         ui.spacing_mut().item_spacing.y = 0.;
         egui::ScrollArea::vertical().id_salt(identity).show_rows(
             ui,
-            30.,
+            height,
             rows.len(),
             |ui, range| {
                 for i in range {
@@ -289,14 +295,19 @@ impl Grid {
                     let (s, c) = row;
                     let k = key(row);
                     let selected = self.selected.contains(&k);
-                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 30.));
+                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
                     let response = ui.interact(rect, ui.id().with(&k), Sense::click());
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::SelectableLabel,
                             ui.is_enabled(),
                             selected,
-                            format!("{} · {} · {}", s.app, c.name, effect_label(c.effect)),
+                            format!(
+                                "{} · {} · {}",
+                                product_name(&s.app),
+                                c.name,
+                                effect_label(c.effect)
+                            ),
                         )
                     });
                     let p = ui.painter();
@@ -322,18 +333,20 @@ impl Grid {
                         Stroke::new(1.0_f32, colors.line),
                     );
                     let mut x = rect.left();
-                    for (j, text) in [
+                    let labels = [
                         c.name.as_str(),
-                        s.app.as_str(),
+                        product_name(&s.app),
                         effect_label(c.effect),
                         c.description.as_str(),
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
+                    ];
+                    for j in cols.order {
+                        if !cols.visible[j] {
+                            continue;
+                        }
+                        let text = labels[j];
                         let cell = egui::Rect::from_min_size(
                             egui::pos2(x, rect.top()),
-                            vec2(widths[j], 30.),
+                            vec2(widths[j], height),
                         );
                         let color = match j {
                             0 => colors.accent,
@@ -376,7 +389,7 @@ impl Grid {
         launch
     }
 }
-fn draw_cell(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32) {
+pub(super) fn draw_cell(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32) {
     let cell = rect.shrink2(vec2(6., 0.));
     let mut job = egui::text::LayoutJob::simple_singleline(
         text.to_owned(),

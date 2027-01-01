@@ -12,6 +12,11 @@ pub(super) struct Navigation {
     pub(super) epoch: u64,
     pub(super) narrow: bool,
     pub(super) masked: bool,
+    pub(super) overview: super::overview::State,
+    pub(super) settings: bool,
+    pub(super) last_theme: Option<crate::preferences::Theme>,
+    pub(super) was_collapsed: Option<bool>,
+    pub(super) feedback: String,
     pub(super) grid: super::catalog::Grid,
     placement: bool,
     outside: Option<usize>,
@@ -44,11 +49,17 @@ fn edge(rect: Rect, p: egui::Pos2) -> Option<Layout> {
 }
 
 impl Window {
-    fn change(&mut self, change: Change) {
+    pub(super) fn change(&mut self, change: Change) {
         self.nav.placement = false;
         if matches!(
             change,
-            Select { .. } | Back {} | Forward {} | Arrange { .. } | Merge {} | Undo {}
+            Overview { .. }
+                | Select { .. }
+                | Back {}
+                | Forward {}
+                | Arrange { .. }
+                | Merge {}
+                | Undo {}
         ) {
             self.nav.tools = false
         }
@@ -64,6 +75,10 @@ impl Window {
     }
     fn placement(&mut self, ui: &mut Ui) {
         let colors = palette(ui.visuals().dark_mode);
+        if ui.button("Trio assistance").clicked() {
+            self.change(Overview { enabled: true });
+            ui.close_menu()
+        }
         ui.strong("Placer la conversation active");
         for group in [
             [
@@ -75,7 +90,7 @@ impl Window {
             [
                 ("Réunir", Layout::Single),
                 ("Deux tiers", Layout::Wide),
-                ("Trio", Layout::Trio),
+                ("3 chats", Layout::Trio),
                 ("Quarts", Layout::Grid),
             ],
         ] {
@@ -156,16 +171,23 @@ impl Window {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            Button::new(RichText::new("Catalogue").color(colors.accent))
-                                .selected(self.nav.tools),
-                        )
-                        .clicked()
-                    {
-                        self.nav.tools = true
-                    }
-                    for (to, &index) in desktop.tabs.iter().enumerate() {
+                    ui.spacing_mut().button_padding = vec2(9., 6.);
+                    struct CatalogTab;
+                    for to in 0..=desktop.tabs.len() {
+                        if to == desktop.settings.catalog_slot.min(desktop.tabs.len()) {
+                            let tab = ui.add(
+                                Button::new(RichText::new("Catalogue").color(colors.accent))
+                                    .selected(self.nav.tools)
+                                    .sense(Sense::click_and_drag()),
+                            );
+                            tab.dnd_set_drag_payload(CatalogTab);
+                            if tab.clicked() {
+                                self.nav.tools = true
+                            }
+                        }
+                        let Some(&index) = desktop.tabs.get(to) else {
+                            break;
+                        };
                         let pinned = desktop.pinned.contains(&index);
                         let chat = &self.core.chats[index];
                         let title = chat.turns.first().map_or_else(
@@ -176,7 +198,7 @@ impl Window {
                                     .collect::<Vec<_>>()
                                     .join(" ")
                                     .chars()
-                                    .take(20)
+                                    .take(usize::from(desktop.settings.tab_length))
                                     .collect()
                             },
                         );
@@ -208,6 +230,24 @@ impl Window {
                                 Stroke::new(2.0_f32, colors.accent),
                             );
                         }
+                        if response.dnd_hover_payload::<CatalogTab>().is_some() {
+                            let before = pointer.is_none_or(|p| p.x < response.rect.center().x);
+                            let x = if before {
+                                response.rect.left()
+                            } else {
+                                response.rect.right()
+                            };
+                            ui.painter().vline(
+                                x,
+                                response.rect.y_range(),
+                                Stroke::new(3.0_f32, colors.accent),
+                            );
+                            if response.dnd_release_payload::<CatalogTab>().is_some() {
+                                let mut settings = desktop.settings;
+                                settings.catalog_slot = to + usize::from(!before);
+                                action = Some(Customize { settings })
+                            }
+                        }
                         if response.clicked() {
                             action = Some(Select { index })
                         }
@@ -226,6 +266,7 @@ impl Window {
                                 Stroke::new(3.0_f32, colors.accent),
                             );
                             if release {
+                                self.nav.drag = None;
                                 action = Some(Move { index: from, to })
                             }
                         }
@@ -320,6 +361,8 @@ impl Window {
             self.nav.help = false;
             self.nav.journal = false;
             self.nav.grid.detail = false;
+            self.nav.engine = None;
+            self.nav.settings = false;
         }
         egui::TopBottomPanel::top("banner")
             .frame(
@@ -332,7 +375,14 @@ impl Window {
                     ui.disable()
                 }
                 ui.horizontal(|ui| {
-                    ui.set_min_height(34.);
+                    ui.set_min_height(42.);
+                    if !self.nav.narrow {
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(egui::Pos2::ZERO, vec2(214., 60.)),
+                            0.,
+                            colors.bar,
+                        );
+                    }
                     let (icon, _) = ui.allocate_exact_size(vec2(32., 32.), Sense::hover());
                     ui.painter().rect_filled(icon, 9., colors.accent);
                     ui.painter().text(
@@ -344,7 +394,7 @@ impl Window {
                     );
                     if !self.nav.narrow {
                         ui.vertical(|ui| {
-                            ui.set_min_width(154.);
+                            ui.set_min_width(169.);
                             ui.spacing_mut().item_spacing.y = 0.;
                             ui.label(RichText::new("RELAIS").strong().size(16.));
                             ui.label(
@@ -356,8 +406,8 @@ impl Window {
                     }
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut self.nav.search)
-                            .desired_width(175.)
-                            .margin(egui::Margin::symmetric(10, 6))
+                            .desired_width(199.)
+                            .margin(egui::Margin::symmetric(12, 9))
                             .background_color(colors.bar)
                             .hint_text(if cfg!(target_os = "macos") {
                                 "Recherche rapide   Cmd K"
@@ -379,7 +429,7 @@ impl Window {
                         } else {
                             chat.sources
                                 .iter()
-                                .map(|s| s.app.as_str())
+                                .map(|s| product_name(&s.app))
                                 .collect::<Vec<_>>()
                                 .join("  /  ")
                         };
@@ -389,18 +439,31 @@ impl Window {
                             .inner_margin(egui::Margin::symmetric(12, 7))
                             .show(ui, |ui| {
                                 ui.add_sized(
-                                    [ui.available_width() - 385., 18.],
+                                    [(ui.available_width() - 385.).min(480.), 21.],
                                     egui::Label::new(RichText::new(title).strong()).truncate(),
                                 );
                             });
                     }
+                    if ui.available_width() > 630. {
+                        egui::Frame::new()
+                            .fill(colors.bar)
+                            .corner_radius(9)
+                            .inner_margin(10.)
+                            .show(ui, |ui| {
+                                ui.colored_label(
+                                    colors.accent,
+                                    format!("Lot    {}", self.nav.overview.count()),
+                                );
+                            });
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().button_padding = vec2(12., 8.);
                         let dark = ui.visuals().dark_mode;
                         if ui.button(if dark { "Clair" } else { "Sombre" }).clicked() {
-                            ctx.set_theme(if dark {
-                                egui::ThemePreference::Light
-                            } else {
-                                egui::ThemePreference::Dark
+                            use crate::preferences::{Preferences, Theme};
+                            self.set_preferences(Preferences {
+                                theme: if dark { Theme::Light } else { Theme::Dark },
+                                ..self.core.desktop.settings
                             })
                         }
                         if ui.button("Journal").clicked() {
@@ -423,6 +486,8 @@ impl Window {
                                     ))
                                     .truncate(),
                                 );
+                            } else if !selected.is_empty() {
+                                ui.small(format!("{} sources actives", selected.len()));
                             }
                         }
                         let n = self.core.links.len();
@@ -446,6 +511,33 @@ impl Window {
                     });
                 });
             });
+        egui::TopBottomPanel::bottom("session")
+            .frame(
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(16, 7))
+                    .fill(colors.panel),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(18.);
+                    ui.small("Session en mémoire");
+                    ui.separator();
+                    ui.small(format!("Liaisons   {}", self.core.links.len()));
+                    ui.separator();
+                    ui.small(format!(
+                        "Sources actives   {}",
+                        self.core.chats[self.core.desktop.current].sources.len()
+                    ));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button(format!("Journal   {}", self.core.journal.entries.len()))
+                            .clicked()
+                        {
+                            self.nav.journal = true
+                        }
+                    });
+                })
+            });
         egui::TopBottomPanel::bottom("status")
             .frame(
                 egui::Frame::new()
@@ -454,6 +546,7 @@ impl Window {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(28.);
                     ui.small(if self.core.task.is_some() {
                         "En cours"
                     } else {
@@ -477,8 +570,17 @@ impl Window {
                         if ui.small_button("Masquer").clicked() {
                             self.nav.masked = true
                         }
-                        if ui.available_width() > 200. {
-                            ui.small("Session en mémoire");
+                        if ui.available_width() > 200. && !self.core.notice.is_empty() {
+                            if ui.small_button("×").clicked() {
+                                self.core.notice.clear()
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&self.core.notice).color(colors.accent),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&self.core.notice);
                         }
                     });
                 });
@@ -530,6 +632,10 @@ impl Window {
                         }
                     });
                     ui.menu_button("Affichage", |ui| {
+                        if ui.button("Personnaliser le bureau…").clicked() {
+                            self.nav.settings = true;
+                            ui.close_menu()
+                        }
                         if ui.button("Volet de navigation").clicked() {
                             self.nav.collapsed = !self.nav.collapsed;
                             ui.close_menu()
@@ -603,7 +709,49 @@ impl Window {
                         );
                     });
                 });
+                ui.separator();
                 self.tabs(ui);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.);
+                    ui.colored_label(colors.muted, "Assistance   ›");
+                    ui.strong(if self.nav.tools {
+                        "Catalogue"
+                    } else if self.show_trio(ctx) {
+                        "Conversations"
+                    } else {
+                        "Échange actif"
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.available_width() > 660. && ui.button("Personnaliser").clicked() {
+                            self.nav.settings = true
+                        }
+                        let wide = self.show_trio(ctx);
+                        if ctx.screen_rect().width() >= 1080.
+                            && ctx.screen_rect().height() >= 730.
+                            && ui
+                                .button(if wide {
+                                    "Pleine largeur"
+                                } else {
+                                    "Trio assistance"
+                                })
+                                .clicked()
+                        {
+                            self.change(Overview { enabled: !wide });
+                        }
+                        if ui
+                            .button(
+                                RichText::new("+  Nouvelle conversation")
+                                    .strong()
+                                    .color(colors.accent),
+                            )
+                            .clicked()
+                        {
+                            self.nav.tools = false;
+                            self.core.new_chat();
+                        }
+                    });
+                });
             });
     }
     pub(super) fn panes(&mut self, ui: &mut Ui) {
@@ -663,6 +811,10 @@ impl Window {
         if let Some(index) = focus {
             self.change(Select { index })
         }
+        self.drop_tab(ui, whole)
+    }
+    pub(super) fn drop_tab(&mut self, ui: &mut Ui, whole: Rect) {
+        let colors = palette(ui.visuals().dark_mode);
         if let Some(index) = self.nav.drag {
             let release = ui.input(|i| i.pointer.any_released());
             if ui.is_enabled()
@@ -751,7 +903,7 @@ impl Window {
                                 for value in [
                                     entry.plan.to_string(),
                                     e.ts.to_string(),
-                                    e.app.clone(),
+                                    product_name(&e.app).into(),
                                     e.revision.to_string(),
                                     e.id.to_string(),
                                     e.name.clone(),
@@ -766,6 +918,8 @@ impl Window {
                     });
                 });
             egui::Window::new("Aide · Relais").open(&mut self.nav.help).show(ctx,|ui|{
+                ui.label("Affichage › Personnaliser le bureau · Réglages, colonnes et sauvegarde");
+                ui.label("Glissez un titre pour permuter deux volets. Double clic sur la séparation pour la recentrer.");
                 ui.label("Ctrl/Cmd K · Rechercher une conversation ou une application");
                 ui.label("Ctrl/Cmd T · Nouvelle conversation    Ctrl Tab · Onglet suivant");
                 ui.label("Flèches, Début et Fin · Navigation    Alt + flèches · Déplacer");
@@ -820,7 +974,7 @@ impl Window {
 }
 fn preview(ui: &mut Ui, chat: &Conversation) {
     for s in &chat.sources {
-        ui.strong(format!("{} · {}", s.app, s.title));
+        ui.strong(format!("{} · {}", product_name(&s.app), s.title));
         ui.label(&s.excerpt);
     }
     if chat.sources.is_empty() && chat.turns.is_empty() {
@@ -912,6 +1066,10 @@ mod tests {
         let ctx = egui::Context::default();
         style::configure(&ctx);
         for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            window.core.desktop.settings.theme = match theme {
+                egui::ThemePreference::Dark => crate::preferences::Theme::Dark,
+                _ => crate::preferences::Theme::Light,
+            };
             ctx.set_theme(theme);
             for (w, h) in [
                 (1920., 1080.),
@@ -941,5 +1099,72 @@ mod tests {
             }
         }
         assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn reorder_conversations_and_catalog_by_dragging_tabs() {
+        let (mut core, _tx, rx) = crate::controller::fixture();
+        core.new_chat();
+        core.new_chat();
+        let mut window = Window {
+            core,
+            nav: Default::default(),
+            transfer: None,
+            use_tools: true,
+            filter: String::new(),
+            form: None,
+        };
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1250., 300.));
+        let mut draw = |events| {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| window.tabs(ui));
+                },
+            );
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        for (src, dst) in [
+            ("Conversation 1", "Conversation 3"),
+            ("Catalogue", "Conversation 1"),
+        ] {
+            let positions = draw(vec![]);
+            let start = positions[src];
+            let end = positions[dst] + vec2(10., 0.);
+            for (pos, press) in [
+                (start, None),
+                (start, Some(true)),
+                (start + vec2(14., 0.), None),
+                (end, None),
+                (end, Some(false)),
+                (end, None),
+            ] {
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if let Some(pressed) = press {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                draw(events);
+            }
+        }
+        assert_eq!(window.core.desktop.tabs, vec![1, 2, 0]);
+        assert_eq!(window.core.desktop.settings.catalog_slot, 3);
+        assert!(window.core.journal.entries.is_empty() && rx.try_recv().is_err());
     }
 }

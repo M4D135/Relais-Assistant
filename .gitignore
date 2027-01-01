@@ -7,3 +7,6 @@
 
 /connexions.json
 /moteur.json
+
+/affichage.json
+/.affichage-*.tmp

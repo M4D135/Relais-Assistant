@@ -4,7 +4,7 @@ Relais est un assistant de gestion de parc et de demandes utilisateurs écrit en
 
 ## Assistance
 
-La première étape est le chat. Les suggestions préparent une question modifiable, sans l’envoyer. Un utilisateur peut demander le suivi de sa demande, un technicien chercher un précédent dans GLPI, un administrateur croiser un inventaire WAPT avec Active Directory et un responsable examiner les blocages. Les droits effectifs viennent des applications liées. Une fonction n’est disponible que si un connecteur autorisé la fournit.
+La première étape est le chat. Les suggestions préparent une question modifiable, sans l’envoyer. Un utilisateur peut demander le suivi de sa demande, un technicien chercher un précédent dans GLPI Pilot, un administrateur croiser un inventaire WAPT avec Active Directory et un responsable examiner les blocages. Les droits effectifs viennent des applications liées. Une fonction n’est disponible que si un connecteur autorisé la fournit.
 
 Le dépôt fournit le protocole et des exemples fictifs, sans accès direct à ces trois produits. La recherche d’un incident utilise une commande de lecture du produit. Le modèle reçoit les résultats autorisés et doit citer les références et les dates disponibles. La mémoire se limite aux échanges de la session. L’apprentissage durable à partir de résolutions validées et le pilotage autonome sont des objectifs ultérieurs. Le journal ne sert pas à entraîner un modèle.
 
@@ -40,6 +40,17 @@ Depuis la racine du dépôt, lancer `cargo run --locked`. Un produit peut aussi 
 5. Consulter les résultats et le **Journal de la session**. Délier une application efface les conversations qui en dépendent.
 
 Les conversations et les traces restent en mémoire jusqu’à la fermeture. Aucun port, téléchargement de modèle ou service résident. Les programmes de confiance et leur configuration restent à protéger sur le poste.
+
+### Personnaliser le bureau
+
+Sur un écran d’au moins 1 080 × 730 points, le **Trio assistance** réunit les conversations à gauche, l’échange actif en haut à droite et les sources et commandes en bas à droite. Le premier clic active le volet. Un lot de conversations sert à organiser des onglets. Aucune opération groupée sur les applications.
+
+- Glisser un onglet, y compris **Catalogue**, pour le déplacer. Glisser la barre de titre d’un volet sur un autre pour les permuter. Déplacer les séparateurs pour changer les proportions, puis double-cliquer sur une séparation pour la recentrer.
+- Utiliser l’icône du titre pour détacher une projection en lecture seule. La liste et le catalogue suivent les filtres de la session. **Pleine largeur** privilégie l’échange et **Répartir** permet aussi de placer plusieurs chats côte à côte.
+- Ouvrir **Affichage → Personnaliser le bureau** pour modifier le thème, le côté et la largeur de la navigation, la longueur des titres, la hauteur des lignes et l’ordre ou la visibilité des colonnes. Le sujet et le nom de commande restent visibles pour identifier la cible.
+- **Enregistrer** conserve les réglages de présentation dans `affichage.json` à côté du programme. La fenêtre les charge au démarrage. **Recharger** annule les réglages non enregistrés. Pour revenir durablement à la configuration initiale, choisir **Par défaut** puis **Enregistrer**.
+
+Les onglets de conversations, les lots, le texte des recherches, les identités, le choix du moteur et les messages ne sont pas enregistrés. Le fichier est local au dossier de l’application et nécessite un droit d’écriture pour l’enregistrement.
 
 ### Bureau et raccourcis
 

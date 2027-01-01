@@ -1,8 +1,10 @@
 mod bureau;
 mod catalog;
+mod overview;
 mod style;
 use style::palette;
 mod screens;
+mod settings;
 use crate::{
     controller::{Assistant, Stage},
     link::products,
@@ -10,6 +12,13 @@ use crate::{
 };
 use eframe::egui::{self, Color32, RichText};
 use std::time::Duration;
+fn product_name(app: &str) -> &str {
+    match app {
+        "glpi-pilot" => "GLPI Pilot",
+        "active-directory" => "Active Directory",
+        _ => app,
+    }
+}
 fn effect_label(effect: Effect) -> &'static str {
     match effect {
         Effect::Read => "Lecture",
@@ -31,7 +40,7 @@ struct Window {
 pub fn run(parent: bool) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1080., 710.])
+            .with_inner_size([1320., 840.])
             .with_min_inner_size([700., 480.]),
         ..Default::default()
     };
@@ -44,6 +53,13 @@ pub fn run(parent: bool) -> eframe::Result {
             let notice = config.as_ref().err().copied().unwrap_or_default().into();
             let mut core = Assistant::new(config.unwrap_or_default());
             core.notice = notice;
+            if core
+                .desktop
+                .apply(crate::desktop::Change::Restore {}, 1)
+                .is_err()
+            {
+                core.notice = "Préférences illisibles. Présentation par défaut.".into()
+            }
             core.origin = crate::journal::Origin::Gui;
             if parent {
                 core.parent()
@@ -89,15 +105,19 @@ impl Window {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let colors = palette(ui.visuals().dark_mode);
         let search = self.nav.search.trim().to_lowercase();
-        ui.colored_label(colors.accent, RichText::new("Applications").strong());
+        ui.add_space(6.);
+        ui.colored_label(
+            colors.accent,
+            RichText::new("Applications").strong().size(14.),
+        );
         let mut forget = None;
         for (i, l) in self.core.links.iter().enumerate() {
             let app = &l.source.app;
-            if !app.to_lowercase().contains(&search) {
+            if !product_name(app).to_lowercase().contains(&search) {
                 continue;
             }
             let mut selected = self.core.selected.contains(app);
-            if ui.checkbox(&mut selected, app).changed() {
+            if ui.checkbox(&mut selected, product_name(app)).changed() {
                 if selected {
                     self.core.selected.push(app.to_owned());
                 } else {
@@ -126,6 +146,7 @@ impl Window {
             if l.busy() {
                 ui.small("Réponse en attente");
             }
+            ui.separator();
         }
         if let Some(i) = forget {
             self.core.revoke(i)
@@ -135,7 +156,7 @@ impl Window {
         }
         let mut launch = None;
         for product in &self.core.apps {
-            if !product.app.to_lowercase().contains(&search) {
+            if !product_name(&product.app).to_lowercase().contains(&search) {
                 continue;
             }
             if self.core.links.iter().any(|l| l.source.app == product.app)
@@ -148,7 +169,7 @@ impl Window {
                 continue;
             }
             if ui
-                .button(format!("Lier {}", product.app))
+                .button(format!("Lier {}", product_name(&product.app)))
                 .on_hover_text(product.executable.display().to_string())
                 .clicked()
             {
@@ -171,7 +192,10 @@ impl Window {
         }
         ui.small("La sélection s’applique à la prochaine conversation.");
         ui.separator();
-        ui.colored_label(colors.accent, RichText::new("Conversations").strong());
+        ui.colored_label(
+            colors.accent,
+            RichText::new("Conversations").strong().size(14.),
+        );
         let mut groups = std::collections::BTreeMap::<&str, Vec<_>>::new();
         for (i, chat) in self.core.chats.iter().enumerate().rev() {
             let label = chat.turns.first().map_or_else(
@@ -180,7 +204,7 @@ impl Window {
             );
             let group = match chat.sources.as_slice() {
                 [] => "Sans liaison",
-                [s] => &s.app,
+                [s] => product_name(&s.app),
                 _ => "Communes",
             };
             if label.to_lowercase().contains(&search)
@@ -188,31 +212,36 @@ impl Window {
                 || chat
                     .sources
                     .iter()
-                    .any(|s| s.app.to_lowercase().contains(&search))
+                    .any(|s| product_name(&s.app).to_lowercase().contains(&search))
             {
                 groups.entry(group).or_default().push((i, label))
             }
         }
         for (group, items) in groups {
             egui::CollapsingHeader::new(format!("{}   ({})", group, items.len()))
-                .default_open(true)
+                .default_open(items.len() <= 10)
                 .id_salt(group)
                 .show(ui, |ui| {
-                    for (i, label) in items {
-                        ui.push_id(i, |ui| {
-                            if ui
-                                .selectable_label(i == self.core.desktop.current, label)
-                                .clicked()
-                            {
-                                self.nav.tools = false;
-                                self.core.desktop.select(i)
+                    egui::ScrollArea::vertical()
+                        .max_height(240.)
+                        .id_salt(("group", group))
+                        .show_rows(ui, 25., items.len(), |ui, range| {
+                            for (i, label) in items[range].iter().cloned() {
+                                ui.push_id(i, |ui| {
+                                    if ui
+                                        .selectable_label(i == self.core.desktop.current, label)
+                                        .clicked()
+                                    {
+                                        self.nav.tools = false;
+                                        self.core.desktop.select(i)
+                                    }
+                                });
                             }
                         });
-                    }
                 });
         }
         ui.separator();
-        ui.colored_label(colors.accent, RichText::new("Outils").strong());
+        ui.colored_label(colors.accent, RichText::new("Outils").strong().size(14.));
         if ui.button("Catalogue des commandes").clicked() {
             self.nav.tools = true
         }
@@ -222,7 +251,7 @@ impl Window {
     }
     fn compose(&mut self, ui: &mut egui::Ui) {
         let colors = palette(ui.visuals().dark_mode);
-        if !self.core.notice.is_empty() {
+        if !self.core.notice.is_empty() && !self.show_trio(ui.ctx()) {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("Fermer").clicked() {
                     self.core.notice.clear()
@@ -242,7 +271,7 @@ impl Window {
                 .id_salt(("question", self.core.desktop.current, self.core.epoch))
                 .margin(egui::Margin::same(8))
                 .desired_width(f32::INFINITY)
-                .desired_rows(3)
+                .desired_rows(2)
                 .hint_text("Poser une question sur les sources sélectionnées…")
                 .char_limit(1200),
         );
@@ -283,7 +312,9 @@ impl Window {
                 if self.core.task.is_none()
                     && s.draft
                     && !chat.input.trim().is_empty()
-                    && ui.button(format!("Préparer dans {}…", s.app)).clicked()
+                    && ui
+                        .button(format!("Préparer dans {}…", product_name(&s.app)))
+                        .clicked()
                 {
                     self.transfer = Some((s.clone(), chat.input.clone()));
                 }
@@ -306,83 +337,107 @@ impl Window {
     fn conversation(&mut self, ui: &mut egui::Ui) {
         let colors = palette(ui.visuals().dark_mode);
         let chat = &self.core.chats[self.core.desktop.current];
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(colors.muted, "Conversations   /");
-            ui.heading(match chat.sources.as_slice() {
-                [] => "Sans liaison",
-                [s] => &s.app,
-                _ => "Commune",
+        let trio = self.show_trio(ui.ctx());
+        if trio {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Sources");
+                for (i, source) in chat.sources.iter().enumerate() {
+                    ui.menu_button(
+                        format!("[{}]  {}", i + 1, product_name(&source.app)),
+                        |ui| {
+                            ui.set_max_width(320.);
+                            ui.strong(&source.title);
+                            ui.small(&source.reference);
+                            ui.label(&source.excerpt);
+                        },
+                    );
+                }
+                if chat.sources.is_empty() {
+                    ui.small("Aucune application liée");
+                }
             });
-            if !chat.sources.is_empty() && ui.button("Commandes").clicked() {
-                self.nav.tools = true
-            }
-        });
-        ui.separator();
-        for (i, s) in chat.sources.iter().enumerate() {
-            let catalog = self
-                .core
-                .links
-                .iter()
-                .find(|l| l.source == *s && l.catalog.ready(now()))
-                .map(|l| &l.catalog);
-            ui.collapsing(
-                format!(
-                    "[{}]  {} · {}   {}",
-                    i + 1,
-                    s.app,
-                    s.reference,
-                    if catalog.is_some() {
-                        "Commandes disponibles"
-                    } else if s.draft {
-                        "Brouillons autorisés"
-                    } else {
-                        "Lecture seule"
-                    }
-                ),
-                |ui| {
-                    ui.strong(&s.title);
-                    ui.label(&s.excerpt);
-                    if let Some(catalog) = catalog {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.filter)
-                                .hint_text("Filtrer les commandes…"),
-                        );
-                        let filter = self.filter.to_lowercase();
-                        let available: Vec<_> = catalog
-                            .commands(now())
-                            .filter(|c| {
-                                filter.is_empty()
-                                    || c.name.to_lowercase().contains(&filter)
-                                    || c.description.to_lowercase().contains(&filter)
-                            })
-                            .collect();
-                        egui::ScrollArea::vertical()
-                            .id_salt(&s.app)
-                            .max_height(190.)
-                            .show_rows(ui, 32., available.len(), |ui, range| {
-                                for c in &available[range] {
-                                    let button = egui::Button::new(format!(
-                                        "{} · {}",
-                                        effect_label(c.effect),
-                                        c.name
-                                    ));
-                                    if ui
-                                        .add_enabled(
-                                            self.core.task.is_none()
-                                                && c.effect != Effect::Unavailable,
-                                            button,
-                                        )
-                                        .on_hover_text(&c.description)
-                                        .clicked()
-                                    {
-                                        self.form =
-                                            Some((s.app.clone(), (*c).clone(), Default::default()));
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(colors.muted, "Conversations   /");
+                ui.heading(match chat.sources.as_slice() {
+                    [] => "Sans liaison",
+                    [s] => product_name(&s.app),
+                    _ => "Commune",
+                });
+                if !chat.sources.is_empty() && ui.button("Commandes").clicked() {
+                    self.nav.tools = true
+                }
+            });
+            ui.separator();
+            for (i, s) in chat.sources.iter().enumerate() {
+                let catalog = self
+                    .core
+                    .links
+                    .iter()
+                    .find(|l| l.source == *s && l.catalog.ready(now()))
+                    .map(|l| &l.catalog);
+                ui.collapsing(
+                    format!(
+                        "[{}]  {} · {}   {}",
+                        i + 1,
+                        product_name(&s.app),
+                        s.reference,
+                        if catalog.is_some() {
+                            "Commandes disponibles"
+                        } else if s.draft {
+                            "Brouillons autorisés"
+                        } else {
+                            "Lecture seule"
+                        }
+                    ),
+                    |ui| {
+                        ui.strong(&s.title);
+                        ui.label(&s.excerpt);
+                        if let Some(catalog) = catalog {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.filter)
+                                    .hint_text("Filtrer les commandes…"),
+                            );
+                            let filter = self.filter.to_lowercase();
+                            let available: Vec<_> = catalog
+                                .commands(now())
+                                .filter(|c| {
+                                    filter.is_empty()
+                                        || c.name.to_lowercase().contains(&filter)
+                                        || c.description.to_lowercase().contains(&filter)
+                                })
+                                .collect();
+                            egui::ScrollArea::vertical()
+                                .id_salt(&s.app)
+                                .max_height(190.)
+                                .show_rows(ui, 32., available.len(), |ui, range| {
+                                    for c in &available[range] {
+                                        let button = egui::Button::new(format!(
+                                            "{} · {}",
+                                            effect_label(c.effect),
+                                            c.name
+                                        ));
+                                        if ui
+                                            .add_enabled(
+                                                self.core.task.is_none()
+                                                    && c.effect != Effect::Unavailable,
+                                                button,
+                                            )
+                                            .on_hover_text(&c.description)
+                                            .clicked()
+                                        {
+                                            self.form = Some((
+                                                s.app.clone(),
+                                                (*c).clone(),
+                                                Default::default(),
+                                            ));
+                                        }
                                     }
-                                }
-                            });
-                    }
-                },
-            );
+                                });
+                        }
+                    },
+                );
+            }
         }
         ui.separator();
         let mut suggestion = None;
@@ -397,7 +452,7 @@ impl Window {
             if chat.sources.is_empty() {
                 ui.heading("Assistance et gestion de parc");
                 ui.label("Posez une question ou liez une application dans le volet de gauche.");
-            } else {
+            } else if !self.show_trio(ui.ctx()) {
                 ui.strong("Sources de la conversation");
                 for s in &chat.sources {
                     egui::Frame::new()
@@ -406,7 +461,10 @@ impl Window {
                         .inner_margin(10.)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.colored_label(colors.accent, format!("{}   /   {}", s.app, s.title));
+                            ui.colored_label(
+                                colors.accent,
+                                format!("{}   /   {}", product_name(&s.app), s.title),
+                            );
                             ui.label(&s.excerpt);
                         });
                 }
@@ -416,7 +474,7 @@ impl Window {
                 ui.horizontal_wrapped(|ui|{
                     for (title,question) in [
                         ("Suivre ma demande", "Où en est ma demande et quelle est la prochaine étape ?"),
-                        ("Chercher un précédent", "Recherche dans les tickets GLPI accessibles un incident similaire et cite sa résolution avec la référence et la date. Incident décrit ici…"),
+                        ("Chercher un précédent", "Recherche dans les tickets GLPI Pilot accessibles un incident similaire et cite sa résolution avec la référence et la date. Incident décrit ici…"),
                         ("Vérifier un poste", "Quels éléments de l’inventaire WAPT et d’Active Directory puis-je vérifier pour ce poste ?"),
                         ("Faire le point", "Résume les demandes en attente, leurs priorités et les blocages à traiter."),
                     ]{
@@ -429,10 +487,16 @@ impl Window {
             }
         }
         for (index, turn) in chat.turns.iter().enumerate() {
-            ui.strong("Vous");
-            ui.label(&turn.question);
-            ui.colored_label(colors.accent, "Relais");
-            ui.label(&turn.answer);
+            ui.label(RichText::new(&turn.question).strong().size(16.));
+            egui::Frame::new()
+                .inner_margin(12.)
+                .corner_radius(10)
+                .stroke(egui::Stroke::new(1.0_f32, colors.line))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.colored_label(colors.accent, RichText::new("Relais").strong());
+                    ui.label(RichText::new(&turn.answer).size(14.));
+                });
             if let Some(report) = &turn.report {
                 egui::CollapsingHeader::new("Résultats des applications")
                     .id_salt(index)
@@ -445,7 +509,10 @@ impl Window {
                 if self.core.task.is_none()
                     && s.draft
                     && ui
-                        .button(format!("Proposer cette réponse à {}…", s.app))
+                        .button(format!(
+                            "Proposer cette réponse à {}…",
+                            product_name(&s.app)
+                        ))
                         .clicked()
                 {
                     self.transfer = Some((s.clone(), turn.answer.clone()));
@@ -483,6 +550,7 @@ impl Window {
             self.transfer = None;
             self.filter.clear();
             self.nav.search.clear();
+            self.nav.overview = Default::default();
         }
         if !self.core.links.is_empty() || !self.core.waiting.is_empty() || self.core.task.is_some()
         {
@@ -501,6 +569,7 @@ impl Window {
             self.nav.engine.is_none() && self.transfer.is_none() && self.form.is_none() && !review;
         if self.nav.masked {
             self.core.desktop.detached.clear();
+            self.core.desktop.projections.clear();
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.);
@@ -512,53 +581,85 @@ impl Window {
             });
             return;
         }
-        let narrow = ctx.screen_rect().width() < 1040.;
-        if self.nav.narrow != narrow {
-            self.nav.narrow = narrow;
-            self.nav.collapsed = narrow
-        }
+        self.apply_display(ctx);
         self.header(ctx, active);
         if self.nav.masked {
             self.core.desktop.detached.clear();
+            self.core.desktop.projections.clear();
             ctx.request_repaint();
             return;
         }
+        let preferences = self.core.desktop.settings;
+        let side = |id: &'static str| {
+            if preferences.sidebar_right {
+                egui::SidePanel::right(id)
+            } else {
+                egui::SidePanel::left(id)
+            }
+        };
         if self.nav.collapsed {
-            egui::SidePanel::left("compact")
-                .exact_width(60.)
-                .show(ctx, |ui| {
-                    if !active {
-                        ui.disable()
+            side("compact").exact_width(60.).show(ctx, |ui| {
+                if !active {
+                    ui.disable()
+                }
+                ui.vertical_centered(|ui| {
+                    if ui.button("☰").on_hover_text("Navigation").clicked() {
+                        self.nav.collapsed = false
                     }
-                    ui.vertical_centered(|ui| {
-                        if ui.button("☰").on_hover_text("Navigation").clicked() {
-                            self.nav.collapsed = false
-                        }
-                        if ui.button("Chat").clicked() {
-                            self.nav.tools = false
-                        }
-                        if ui.button("Liste").on_hover_text("Catalogue").clicked() {
-                            self.nav.tools = true
-                        }
-                        if ui.button("Suivi").on_hover_text("Journal").clicked() {
-                            self.nav.journal = true
-                        }
-                    });
+                    if ui.button("Chat").clicked() {
+                        self.nav.tools = false
+                    }
+                    if ui.button("Liste").on_hover_text("Catalogue").clicked() {
+                        self.nav.tools = true
+                    }
+                    if ui.button("Suivi").on_hover_text("Journal").clicked() {
+                        self.nav.journal = true
+                    }
                 });
+            });
         } else {
-            egui::SidePanel::left("apps")
-                .default_width(214.)
-                .width_range(175. ..=300.)
+            side("apps")
+                .exact_width(f32::from(preferences.sidebar_width))
+                .resizable(false)
                 .show(ctx, |ui| {
                     if !active {
                         ui.disable()
                     }
+                    let bounds = ui.max_rect();
                     egui::ScrollArea::vertical().show(ui, |ui| self.sidebar(ui));
+                    let right = preferences.sidebar_right;
+                    let grip = if right {
+                        bounds.with_max_x(bounds.left() + 5.)
+                    } else {
+                        bounds.with_min_x(bounds.right() - 5.)
+                    };
+                    let drag = ui
+                        .interact(grip, ui.id().with("resize-side"), egui::Sense::drag())
+                        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                    if drag.dragged() {
+                        let delta = drag.drag_delta().x * if right { -1. } else { 1. };
+                        self.set_preferences(crate::preferences::Preferences {
+                            sidebar_width: (f32::from(preferences.sidebar_width) + delta)
+                                .round()
+                                .clamp(175., 340.)
+                                as u16,
+                            ..preferences
+                        });
+                    }
                 });
         }
         self.menus(ctx, active);
         if self.nav.tools {
             self.catalog(ctx, active);
+        } else if self.show_trio(ctx) {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(colors.bg).inner_margin(3.))
+                .show(ctx, |ui| {
+                    if !active {
+                        ui.disable()
+                    }
+                    self.overview(ui)
+                });
         } else {
             egui::TopBottomPanel::bottom("compose")
                 .frame(egui::Frame::new().inner_margin(10.).fill(colors.panel))
@@ -575,7 +676,17 @@ impl Window {
                 self.panes(ui);
             });
         }
+        if !self.nav.narrow && self.nav.collapsed != preferences.collapsed {
+            self.set_preferences(crate::preferences::Preferences {
+                collapsed: self.nav.collapsed,
+                ..self.core.desktop.settings
+            });
+        }
         self.panels(ctx, active);
+        if active && self.nav.settings {
+            self.customize(ctx)
+        }
+        self.projections(ctx);
         if let Some((index, engine)) = self.nav.engine.take()
             && index == self.core.desktop.current
             && !review
@@ -610,7 +721,7 @@ impl Window {
             let mut approve = false;
             let mut cancel = false;
             egui::Window::new("Vérifier la commande").collapsible(false).default_width(520.).show(ctx,|ui|{
-                ui.heading(format!("{} · {}",item.app,item.call.name));
+                ui.heading(format!("{} · {}",product_name(&item.app),item.call.name));
                 if let Some(link)=self.core.links.iter().find(|l|l.source.app==item.app){
                     ui.label(format!("{} · {} · {}",effect_label(item.effect),link.catalog.account,link.catalog.role));
                 }
@@ -624,7 +735,7 @@ impl Window {
                 });
                 ui.horizontal_wrapped(|ui|{
                     cancel=ui.button("Arrêter le plan").clicked();
-                    approve=ui.button(format!("Transmettre à {}",item.app)).clicked();
+                    approve=ui.button(format!("Transmettre à {}",product_name(&item.app))).clicked();
                 });
             });
             if cancel {
@@ -640,7 +751,7 @@ impl Window {
                 .collapsible(false)
                 .default_width(470.)
                 .show(ctx, |ui| {
-                    ui.heading(format!("{} · {}", app, cmd.name));
+                    ui.heading(format!("{} · {}", product_name(&app), cmd.name));
                     ui.label(&cmd.description);
                     egui::ScrollArea::vertical()
                         .max_height(240.)
@@ -692,9 +803,9 @@ impl Window {
         } else if let Some((target, mut text)) = self.transfer.take() {
             let mut keep = true;
             egui::Window::new("Vérifier le transfert").collapsible(false).resizable(true).default_width(500.).show(ctx,|ui|{
-                ui.heading(format!("{} · {}",target.app,target.reference));
+                ui.heading(format!("{} · {}",product_name(&target.app),target.reference));
                 ui.label("Seuls ce texte et les noms des applications sources seront transmis. Le produit destinataire doit valider ses droits. Aucun envoi final.");
-                ui.label(format!("Sources · {}",self.core.chats[self.core.desktop.current].sources.iter().map(|s|s.app.as_str()).collect::<Vec<_>>().join(", ")));
+                ui.label(format!("Sources · {}",self.core.chats[self.core.desktop.current].sources.iter().map(|s|product_name(&s.app)).collect::<Vec<_>>().join(", ")));
                 ui.add(egui::TextEdit::multiline(&mut text).desired_width(f32::INFINITY).desired_rows(8));
                 ui.horizontal(|ui|{
                     if ui.button("Annuler").clicked(){keep=false}
