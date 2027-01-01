@@ -21,6 +21,26 @@ fn main() {
     let question = context["question"].as_str().unwrap_or_default();
     let result = &context["résultats"][0]["value"];
     let text = match (input["plan"].as_bool(), question) {
+        (Some(true), "Que faut-il contrôler dans WAPT ?") => {
+            if context["sources"].as_array().is_none_or(|a| a.len() != 1)
+                || context["sources"][0]["application"] != "wapt"
+                || !context["outils"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|p| p[0] == "wapt" && p[1]["effect"] == "read"))
+                || !context["historique"]
+                    .as_array()
+                    .is_some_and(|a| a.is_empty())
+            {
+                return;
+            }
+            json!({"steps":[{"id":"a","app":"wapt","name":"inventory.summary","args":{}}]})
+                .to_string()
+        }
+        (Some(false), "Que faut-il contrôler dans WAPT ?")
+            if result["error"] == 1 && !raw.contains("glpi-pilot") =>
+        {
+            "WAPT · inventory.summary · 1 en erreur".into()
+        }
         (Some(true), question) => {
             let (name, args) = match question {
                 "Combien de postes ?" => ("inventory.count", json!({})),

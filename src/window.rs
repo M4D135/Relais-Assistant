@@ -13,11 +13,7 @@ use crate::{
 use eframe::egui::{self, Color32, RichText};
 use std::time::Duration;
 fn product_name(app: &str) -> &str {
-    match app {
-        "glpi-pilot" => "GLPI Pilot",
-        "active-directory" => "Active Directory",
-        _ => app,
-    }
+    crate::support::label(app)
 }
 fn effect_label(effect: Effect) -> &'static str {
     match effect {
@@ -451,7 +447,7 @@ impl Window {
             ui.add_space(12.);
             if chat.sources.is_empty() {
                 ui.heading("Assistance et gestion de parc");
-                ui.label("Posez une question ou liez une application dans le volet de gauche.");
+                ui.label("Pour lire les données du parc, liez WAPT ou GLPI Pilot dans Applications puis ouvrez une nouvelle conversation.");
             } else if !self.show_trio(ui.ctx()) {
                 ui.strong("Sources de la conversation");
                 for s in &chat.sources {
@@ -470,20 +466,33 @@ impl Window {
                 }
                 ui.label("Ouvrez les commandes pour interroger directement une application.");
             }
-            if chat.input.is_empty() {
+            if chat.input.is_empty() && self.use_tools {
+                use crate::support::{Product::*, product};
+                let can = |app, name: &str| {
+                    self.core.links.iter().any(|l| {
+                        product(&l.source.app) == Some(app)
+                            && chat.sources.contains(&l.source)
+                            && l.catalog
+                                .get(now(), name)
+                                .is_ok_and(|cmd| cmd.effect == Effect::Read)
+                    })
+                };
+                let count = can(Wapt, "inventory.count") || can(Glpi, "inventory.count");
+                let summary = can(Wapt, "inventory.summary");
+                let search = can(Glpi, "tickets.search");
                 ui.horizontal_wrapped(|ui|{
-                    for (title,question) in [
-                        ("Suivre ma demande", "Où en est ma demande et quelle est la prochaine étape ?"),
-                        ("Chercher un précédent", "Recherche dans les tickets GLPI Pilot accessibles un incident similaire et cite sa résolution avec la référence et la date. Incident décrit ici…"),
-                        ("Vérifier un poste", "Quels éléments de l’inventaire WAPT et d’Active Directory puis-je vérifier pour ce poste ?"),
-                        ("Faire le point", "Résume les demandes en attente, leurs priorités et les blocages à traiter."),
+                    for (available,title,question) in [
+                        (count,"Compter les postes", "Combien de postes dans l’inventaire ?"),
+                        (summary,"État du parc", "Résume le parc WAPT."),
+                        (search,"Chercher des tickets", "Cherche dans GLPI Pilot les tickets sur « impression »."),
+                        (summary && search,"Croiser les sources", "Résume le parc WAPT et cherche dans GLPI Pilot les tickets sur « impression »."),
                     ]{
-                        if ui.button(title).on_hover_text(question).clicked(){suggestion=Some(question)}
+                        if available && ui.button(title).on_hover_text(question).clicked(){suggestion=Some(question)}
                     }
                 });
             }
             if !cfg!(windows) && chat.engine.adapter().is_none() {
-                ui.small("Pour le chat, choisissez une IA privée dans Outils ou utilisez le pack local sous Windows. Les commandes restent disponibles.");
+                ui.small("Les lectures proposées fonctionnent sans modèle avec les applications liées. Pour les autres questions, choisissez une IA privée dans Outils ou le pack local sous Windows.");
             }
         }
         for (index, turn) in chat.turns.iter().enumerate() {
@@ -500,7 +509,12 @@ impl Window {
             if let Some(report) = &turn.report {
                 egui::CollapsingHeader::new("Résultats des applications")
                     .id_salt(index)
-                    .default_open(true)
+                    .default_open(
+                        !chat
+                            .sources
+                            .iter()
+                            .any(|s| crate::support::product(&s.app).is_some()),
+                    )
                     .show(ui, |ui| {
                         ui.monospace(report);
                     });
@@ -697,7 +711,7 @@ impl Window {
               .collapsible(false).resizable(false).default_width(430.)
               .anchor(egui::Align2::CENTER_CENTER,[0.,0.]).show(ctx,|ui|{
                 ui.strong(format!("Adaptateur · {}",engine.adapter().unwrap_or_default()));
-                ui.label("À chaque demande, cet adaptateur recevra la question, les extraits choisis et l’historique récent. Avec les commandes, il recevra aussi les outils proposés et leurs résultats.");
+                ui.label("Lorsque le modèle est sollicité, cet adaptateur recevra la question, les extraits choisis et l’historique récent. Avec les commandes, il recevra aussi les outils proposés et leurs résultats.");
                 ui.label("Confirmez uniquement si cette destination privée est autorisée pour ces données. Aucun service cloud.");
                 ui.horizontal(|ui|{
                     if ui.button("Annuler").clicked(){keep=false}

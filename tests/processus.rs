@@ -27,7 +27,7 @@ impl Rig {
         )));
         fs::create_dir(&rig.0).unwrap();
         fs::copy(binary, rig.binary()).unwrap();
-        let products = ["Exemple", "Atelier"].map(Self::config);
+        let products = ["Exemple", "Atelier", "wapt", "glpi-pilot"].map(Self::config);
         fs::write(rig.0.join("connexions.json"), json!(products).to_string()).unwrap();
         rig
     }
@@ -37,7 +37,11 @@ impl Rig {
             .unwrap();
         let path = target.join("examples").join(format!(
             "{}{}",
-            app.to_lowercase(),
+            if matches!(app, "wapt" | "glpi-pilot") {
+                format!("simulation-{app}")
+            } else {
+                app.to_lowercase()
+            },
             std::env::consts::EXE_SUFFIX
         ));
         let exe =
@@ -48,6 +52,7 @@ impl Rig {
         self.0
             .join(format!("relais-test{}", std::env::consts::EXE_SUFFIX))
     }
+    #[track_caller]
     fn run(&self, args: &[&str], lines: &str, code: i32) -> Vec<Value> {
         let mut child = Command::new(self.binary())
             .args(args)
@@ -279,4 +284,153 @@ fn layout_is_explicit_local_and_content_free() {
     assert_eq!(next[0]["value"]["settings"], saved);
     assert_eq!(next[0]["value"]["current"], 0);
     assert_eq!(next[1]["value"]["total"], 0);
+}
+
+#[test]
+#[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
+fn chat_reads_only_selected_products_without_a_model() {
+    let rig = Rig::new();
+    let replies = rig.run(&["session"], concat!(
+        "link glpi-pilot\nlink wapt\nnew glpi-pilot wapt\n",
+        r#"{"op":"ask","question":"Résume le parc WAPT et cherche dans GLPI Pilot les tickets sur « impression ».","tools":true}
+wait
+approve 1
+wait
+journal
+{"op":"ask","question":"Combien de postes dans WAPT et GLPI Pilot ?","tools":true}
+wait
+{"op":"ask","question":"Quelles sont les rubriques de WAPT ?","tools":true}
+wait
+{"op":"ask","question":"Cherche le ticket GLPI Pilot n° 7","tools":true}
+wait
+cancel
+new wapt
+{"op":"ask","question":"Cherche dans GLPI Pilot les tickets sur « impression ».","tools":true}
+status
+journal
+unlink glpi-pilot
+chats
+quit
+"#),0);
+    let review = &replies[4]["value"];
+    assert_eq!(review["state"], "review");
+    assert_eq!(review["app"], "glpi-pilot");
+    assert_eq!(review["call"]["name"], "tickets.search");
+    assert_eq!(review["call"]["args"], json!({"query":"impression"}));
+    let answer = replies[6]["value"]["answer"].as_str().unwrap();
+    for phrase in [
+        "GLPI Pilot",
+        "n° 7 · Panne d’impression",
+        "WAPT",
+        "4 postes",
+        "1 en erreur",
+    ] {
+        assert!(answer.contains(phrase));
+    }
+    let events = replies[7]["value"]["entries"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    assert!(
+        events
+            .iter()
+            .all(|e| e["plan"] == events[0]["plan"] && e["event"]["origin"] == "relais")
+    );
+    let counts = &replies[9]["value"]["results"];
+    assert_eq!(counts[0]["app"], "wapt");
+    assert_eq!(counts[0]["value"], 4);
+    assert_eq!(counts[1]["app"], "glpi-pilot");
+    assert_eq!(counts[1]["value"], 18);
+    let sections = replies[11]["value"]["results"].as_array().unwrap();
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0]["name"], "workspace.sections");
+    assert_eq!(replies[13]["value"]["call"]["args"], json!({"query":"7"}));
+    assert_eq!(replies[16]["ok"], false);
+    assert_eq!(replies[17]["value"]["state"], "idle");
+    let log = &replies[18]["value"]["entries"];
+    assert_eq!(log.as_array().unwrap().len(), 12);
+    for term in [
+        "impression",
+        "Panne",
+        "Démo",
+        "Matériel",
+        "query",
+        "question",
+        "total",
+    ] {
+        assert!(!log.to_string().contains(term));
+    }
+    assert_eq!(replies[20]["value"]["chats"][0]["turns"], 0);
+    assert_eq!(replies[20]["value"]["chats"][1]["apps"], json!(["wapt"]));
+}
+
+#[test]
+#[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
+fn scoped_private_planning_receives_only_selected_readers() {
+    let rig = Rig::new();
+    fs::write(
+        rig.0.join("moteur.json"),
+        json!([Rig::config("Moteur")]).to_string(),
+    )
+    .unwrap();
+    let replies = rig.run(
+        &["session"],
+        concat!(
+            "link glpi-pilot\nlink wapt\nnew glpi-pilot wapt\n",
+            r#"{"op":"engine","mode":"private","confirmed":true}
+{"op":"ask","question":"Combien de postes dans GLPI Pilot ?","tools":true}
+wait
+{"op":"ask","question":"Que faut-il contrôler dans WAPT ?","tools":true}
+wait
+quit
+"#
+        ),
+        0,
+    );
+    assert_eq!(replies[5]["value"]["results"][0]["value"], 18);
+    assert_eq!(
+        replies[7]["value"]["answer"],
+        "WAPT · inventory.summary · 1 en erreur\n\nMoteur privé · simule"
+    );
+}
+
+#[test]
+#[ignore = "Exécuter après cargo build --locked --examples, comme dans la CI"]
+fn explicit_wapt_profile_keeps_the_wire_name_and_permissions() {
+    let rig = Rig::new();
+    let config = rig.0.join("connexions.json");
+    let mut entry = Rig::config("Atelier");
+    entry["profile"] = json!("wapt");
+    fs::write(&config, json!([entry]).to_string()).unwrap();
+    let replies = rig.run(
+        &["session"],
+        concat!(
+            "link Atelier\nnew Atelier\n",
+            r#"{"op":"ask","question":"Quelles sont les sections de WAPT ?","tools":true}
+wait
+{"op":"ask","question":"Combien de postes dans WAPT ?","tools":true}
+journal
+quit
+"#
+        ),
+        0,
+    );
+    assert_eq!(replies[3]["value"]["results"][0]["app"], "Atelier");
+    assert!(
+        replies[3]["value"]["answer"]
+            .as_str()
+            .unwrap()
+            .contains("WAPT")
+    );
+    assert_eq!(replies[4]["ok"], false);
+    assert_eq!(replies[5]["value"]["entries"][0]["event"]["app"], "Atelier");
+    for invalid in [json!([entry, Rig::config("wapt")]), json!([entry, entry])] {
+        fs::write(&config, invalid.to_string()).unwrap();
+        rig.run(&["products"], "", 2);
+    }
+    entry["unexpected"] = json!(true);
+    fs::write(&config, json!([entry]).to_string()).unwrap();
+    rig.run(&["products"], "", 2);
+    let mut glpi = Rig::config("glpi-pilot");
+    glpi["profile"] = json!("wapt");
+    fs::write(&config, json!([glpi]).to_string()).unwrap();
+    rig.run(&["products"], "", 2);
 }

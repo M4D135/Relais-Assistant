@@ -637,7 +637,7 @@ impl Window {
                             ui.colored_label(colors.accent, format!("IA privée · {name}"))
                         }
                         None if cfg!(windows) => ui.small("IA locale · CPU"),
-                        None => ui.small("IA locale · pack Windows requis"),
+                        None => ui.small("Lectures directes · IA locale sous Windows"),
                     };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("Masquer").clicked() {

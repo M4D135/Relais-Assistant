@@ -2,11 +2,21 @@
 
 Relais est un assistant de gestion de parc et de demandes utilisateurs écrit en Rust. L’IA fonctionne sur le poste ou, après accord par conversation, via un adaptateur vers une machine privée autorisée. Aucune IA cloud. Sa console, son API Rust et sa fenêtre utilisent le même contrôleur pour interroger des applications, enchaîner des commandes typées et vérifier les droits annoncés. Chaque produit conserve la connexion de l’utilisateur, ses règles métier et la validation finale des actes sensibles.
 
-## Assistance
+## Interroger WAPT et GLPI Pilot
 
-La première étape est le chat. Les suggestions préparent une question modifiable, sans l’envoyer. Un utilisateur peut demander le suivi de sa demande, un technicien chercher un précédent dans GLPI Pilot, un administrateur croiser un inventaire WAPT avec Active Directory et un responsable examiner les blocages. Les droits effectifs viennent des applications liées. Une fonction n’est disponible que si un connecteur autorisé la fournit.
+Liez les applications, cochez les sources voulues puis ouvrez **Nouvelle conversation**. Laissez **Utiliser les commandes** activé. Les suggestions du chat sont modifiables avant l’envoi.
 
-Le dépôt fournit le protocole et des exemples fictifs, sans accès direct à ces trois produits. La recherche d’un incident utilise une commande de lecture du produit. Le modèle reçoit les résultats autorisés et doit citer les références et les dates disponibles. La mémoire se limite aux échanges de la session. L’apprentissage durable à partir de résolutions validées et le pilotage autonome sont des objectifs ultérieurs. Le journal ne sert pas à entraîner un modèle.
+| Question | Ce que Relais consulte |
+| --- | --- |
+| Combien de postes dans WAPT et GLPI Pilot ? | Les deux compteurs accessibles, présentés séparément. La sélection de GLPI Pilot et le parc WAPT peuvent différer. |
+| Quel est l’état du parc WAPT ? | Le bilan du parc, dont les erreurs et mises à jour signalées. |
+| Quelles sont les rubriques de WAPT ? | Les rubriques accessibles. |
+| Cherche le ticket GLPI Pilot n° 7. | Les numéros et titres de la sélection approuvée. |
+| Résume le parc WAPT et cherche dans GLPI Pilot les tickets sur « impression ». | Le bilan WAPT et une recherche GLPI Pilot après confirmation du terme. |
+
+Ces lectures courantes fonctionnent en Rust sans modèle, même sur Mac. Pour les autres formulations, le moteur local ou privé peut proposer des lectures du catalogue. Chaque produit doit autoriser la personne connectée et filtrer les résultats à la source. Une recherche de titres ne donne ni le contenu complet du ticket ni sa résolution. Les échanges restent en mémoire pendant la session. Le journal ne sert pas à entraîner un modèle.
+
+Les [connecteurs v1](API.md#recherche-dans-le-chat) sont fournis par les applications. Le dépôt contient le client et deux simulateurs locaux à données fictives. Il ne contient aucun accès préconfiguré à un parc réel.
 
 ## Commencer par la console
 
@@ -35,7 +45,7 @@ Depuis la racine du dépôt, lancer `cargo run --locked`. Un produit peut aussi 
 
 1. Lier une ou plusieurs applications puis choisir **Nouvelle conversation**. Les conversations existantes gardent leur sélection.
 2. Déplier une source pour consulter son extrait ou filtrer ses commandes. Elles sont utilisables directement, même sans modèle.
-3. Poser une question avec le pack local ou choisir **Outils → IA privée déportée** dans une conversation vierge. Vérifier la destination et le périmètre avant d’accepter. Désactiver **Utiliser les commandes** pour limiter la réponse aux extraits et à l’historique.
+3. Utiliser les suggestions de lecture. Pour la génération libre, employer le pack local ou choisir **Outils → IA privée déportée** dans une conversation vierge. Vérifier la destination et le périmètre avant d’accepter. Désactiver **Utiliser les commandes** pour limiter la réponse aux extraits et à l’historique.
 4. Les lectures sans paramètre peuvent partir directement. Vérifier la destination et les valeurs avant toute autre transmission. Un produit doit encore confirmer les actes sensibles dans sa propre interface.
 5. Consulter les résultats et le **Journal de la session**. Délier une application efface les conversations qui en dépendent.
 

@@ -98,6 +98,35 @@ Une réponse `ok: false` arrête le plan. Une réponse inattendue, un mauvais id
 
 Le connecteur doit filtrer les extraits, paramètres, descriptions et résultats à la source. Aucune donnée d’authentification, aucun secret ni jeton de session ne doit entrer dans ces messages. Les résultats peuvent être affichés, repris dans un autre appel après accord ou fournis au moteur choisi pour la synthèse. Relais écarte les champs d’authentification usuels. Ce contrôle ne peut pas identifier un secret arbitraire dans du texte libre. Les questions et les brouillons doivent aussi en être exempts.
 
+## Recherche dans le chat
+
+La fenêtre et la requête de session `ask` utilisent le même contrôleur. Le mode de recherche concerne les conversations composées de `wapt`, de `glpi-pilot` ou des deux. Le nom logique est reconnu sans distinction de casse. Le nom transmis doit toujours correspondre exactement à celui du connecteur. Deux variantes du même nom ou une source étrangère dans cette conversation font refuser la recherche. Les exemples génériques restent indépendants.
+
+Si le connecteur WAPT utilise un identifiant technique différent, garder son nom exact dans `app` et ajouter `"profile":"wapt"` à son entrée dans `connexions.json`. Le profil local est lu au démarrage. Il est unique et incompatible avec une seconde entrée WAPT ou avec l’identifiant réservé `glpi-pilot`. Il choisit le vocabulaire du chat sans modifier les noms du transport et du journal, les permissions ou les commandes. Redémarrer Relais après modification.
+
+| Produit | Lecture | Paramètres | Résultat utilisé |
+| --- | --- | --- | --- |
+| WAPT et GLPI Pilot | `inventory.count` | `{}` | Entier positif ou nul, ou champ `count`. |
+| WAPT | `inventory.summary` | `{}` | `total` et, si disponibles, `ok`, `upgrade`, `error`, `other`. |
+| WAPT | `workspace.sections` | `{}` | Liste de noms de rubriques. |
+| GLPI Pilot | `tickets.search` | `{"query":"text"}` dans le catalogue | Liste de numéros et titres autorisés. Le chat conserve uniquement `id` et `title`. |
+
+Pour une simulation isolée, compiler les exemples. Dans le fichier local `connexions.json`, associer `wapt` à `simulation-wapt` et `glpi-pilot` à `simulation-glpi-pilot` avec leurs chemins absolus et empreintes vérifiées. Ouvrir `relais-assistant session` et saisir les lignes suivantes.
+
+```text
+link glpi-pilot
+link wapt
+new glpi-pilot wapt
+{"op":"ask","question":"Résume le parc WAPT et cherche dans GLPI Pilot les tickets sur « impression ».","tools":true}
+wait
+```
+
+Le bilan WAPT ne prend aucun paramètre. Pour GLPI Pilot, vérifier le produit, le compte, `tickets.search` et la valeur de `query` dans la réponse `review`. Seul ce terme est proposé à GLPI Pilot. Saisir `approve` suivi de l’identifiant affiché, puis `wait`, ou saisir `cancel`. Utiliser `journal` pour retrouver les événements du même plan, sans saisie ni résultat. Les simulateurs renvoient quatre postes dont un en erreur et le ticket fictif n° 7. Le test automatisé `chat_reads_only_selected_products_without_a_model` crée sa propre configuration temporaire.
+
+La recherche directe reconnaît des formulations françaises courantes. Pour les tickets, indiquer un numéro ou un sujet unique entre guillemets, limité à 160 unités UTF-16. Une lecture connue exige un catalogue complet, une session valide, l’effet `read` et les paramètres exacts. Si une lecture manque au catalogue, l’autre peut aboutir avec une indication de cette limite. Si aucune n’est disponible, la demande échoue. Un refus à l’exécution interrompt le plan sans publier de résultat partiel. Un changement d’identité, une expiration ou une révocation efface les conversations concernées.
+
+Si une question libre nécessite le modèle, seules les lectures des produits retenus peuvent être proposées dans ce mode. Une question limitée à un produit dans une conversation commune exclut l’autre extrait et l’historique commun du contexte envoyé au moteur. Les questions directes reconnues sont traitées sans appeler le moteur, même si un adaptateur privé est sélectionné. Avec `tools: false`, aucune commande n’est envoyée aux produits.
+
 ## Plans
 
 Le premier exemple du README illustre deux lectures indépendantes. Voici un transfert typé entre les deux connecteurs fictifs.

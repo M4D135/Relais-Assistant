@@ -15,6 +15,10 @@ pub struct Product {
     pub executable: PathBuf,
     pub sha256: String,
 }
+// Un seul nom de transport WAPT par installation. Les appels et le journal
+// conservent cet identifiant exact, y compris si le nom affiché diffère.
+pub(crate) static WAPT_APP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 pub fn products() -> Result<Vec<Product>> {
     configured("connexions.json")
 }
@@ -29,7 +33,43 @@ pub(crate) fn configured(name: &str) -> Result<Vec<Product>> {
     if bytes.len() > 16384 {
         return Err(INVALID);
     }
-    let items: Vec<Product> = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    #[derive(Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum Entry {
+        Standard(Product),
+        Profile {
+            app: String,
+            executable: PathBuf,
+            sha256: String,
+            profile: String,
+        },
+    }
+    let entries: Vec<Entry> = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    let mut alias = None;
+    let mut items = Vec::new();
+    for entry in entries {
+        items.push(match entry {
+            Entry::Standard(product) => product,
+            Entry::Profile {
+                app,
+                executable,
+                sha256,
+                profile,
+            } if name == "connexions.json"
+                && profile == "wapt"
+                && !app.eq_ignore_ascii_case("glpi-pilot")
+                && alias.is_none() =>
+            {
+                alias = Some(app.clone());
+                Product {
+                    app,
+                    executable,
+                    sha256,
+                }
+            }
+            _ => return Err(INVALID),
+        });
+    }
     if items.len() > 8 {
         return Err(INVALID);
     }
@@ -45,6 +85,17 @@ pub(crate) fn configured(name: &str) -> Result<Vec<Product>> {
             || p.sha256.len() != 64
             || !p.sha256.bytes().all(|b| b.is_ascii_hexdigit())
         {
+            return Err(INVALID);
+        }
+    }
+    if let Some(alias) = alias {
+        if items
+            .iter()
+            .any(|p| p.app != alias && p.app.eq_ignore_ascii_case("wapt"))
+        {
+            return Err(INVALID);
+        }
+        if WAPT_APP.get_or_init(|| alias.clone()) != &alias {
             return Err(INVALID);
         }
     }

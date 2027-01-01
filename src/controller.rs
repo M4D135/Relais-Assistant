@@ -4,6 +4,7 @@ use crate::{
     journal::{Journal, Origin, Status},
     link::{Connection, Link, Product, Update},
     session::*,
+    support,
 };
 use std::sync::{
     Arc,
@@ -20,13 +21,18 @@ pub(crate) enum Stage {
     ),
     Calls(Execution),
 }
+enum Reply {
+    Manual,
+    Model,
+    Lookup(Vec<String>),
+}
 pub(crate) struct Task {
     pub(crate) thread: usize,
     pub(crate) question: Question,
     stop: Arc<AtomicBool>,
     pub(crate) stage: Stage,
     report: Option<String>,
-    manual: bool,
+    reply: Reply,
     group: u64,
     origin: Origin,
 }
@@ -53,6 +59,7 @@ impl Task {
         serial: &mut u64,
         journal: &mut Journal,
     ) -> Result<Option<String>> {
+        let history = self.question.history(chat);
         let body = match &mut self.stage {
             Stage::Model(rx, offer, _) => {
                 let text = match rx.try_recv() {
@@ -65,10 +72,11 @@ impl Task {
                 };
                 let plan = offered.parse(&text)?;
                 if !plan.steps.is_empty() {
-                    self.stage = Stage::Calls(Execution::start(plan, &chat.sources, links)?);
+                    self.stage =
+                        Stage::Calls(Execution::start(plan, &self.question.sources, links)?);
                     return Ok(None);
                 }
-                self.question.prompt(&chat.turns)?
+                self.question.prompt(history)?
             }
             Stage::Calls(exec) => {
                 exec.advance(links, serial, |app, c| {
@@ -77,12 +85,16 @@ impl Task {
                 if !exec.run.finished() {
                     return Ok(None);
                 }
-                let report = exec.report()?;
-                self.report = Some(serde_json::to_string_pretty(&report).map_err(|_| INVALID)?);
-                if self.manual {
-                    return Ok(Some("Réponse du produit reçue.".into()));
+                let mut report = exec.report()?;
+                if !matches!(self.reply, Reply::Manual) {
+                    support::project(&mut report)?;
                 }
-                self.question.with_data(&chat.turns, "résultats", &report)?
+                self.report = Some(serde_json::to_string_pretty(&report).map_err(|_| INVALID)?);
+                match &self.reply {
+                    Reply::Manual => return Ok(Some("Réponse du produit reçue.".into())),
+                    Reply::Lookup(notes) => return support::answer(&report, notes).map(Some),
+                    Reply::Model => self.question.with_data(history, "résultats", &report)?,
+                }
             }
         };
         self.stage = Stage::generate(body, None, self.stop.clone(), chat.engine.clone());
@@ -174,7 +186,7 @@ impl Assistant {
         if let Some(task) = self.task.take() {
             self.journal.close(task.group, Status::Cancelled);
             let chat = &mut self.chats[task.thread];
-            if !task.manual {
+            if !matches!(task.reply, Reply::Manual) {
                 chat.input.clone_from(&task.question.question)
             }
             self.notice = reason.into();
@@ -206,8 +218,10 @@ impl Assistant {
                 }
             }
         }
-        self.notice =
-            format!("Accès à {app} retiré. Les conversations concernées ont été effacées.");
+        self.notice = format!(
+            "Accès à {} retiré. Les conversations concernées ont été effacées.",
+            support::label(&app)
+        );
     }
     pub fn poll(&mut self) {
         for i in (0..self.waiting.len()).rev() {
@@ -226,7 +240,7 @@ impl Assistant {
             {
                 self.notice = format!(
                     "{} est disponible. Choisissez les sources de la conversation.",
-                    link.source.app
+                    support::label(&link.source.app)
                 );
                 self.selected.push(link.source.app.clone());
                 self.links.push(link);
@@ -368,29 +382,45 @@ impl Assistant {
         if self.task.is_some() || chat.input.trim().is_empty() {
             return Err(INVALID);
         }
-        let q = Question {
+        self.outcome = Ok(None);
+        let mut q = Question {
             v: 1,
             question: chat.input.trim().into(),
             sources: chat.sources.clone(),
         };
-        let request = if use_tools {
-            Offer::build(&q, &chat.turns, &self.links)
-        } else {
-            Ok(None)
-        };
-        let (offer, data) = match request? {
-            Some((offer, body)) => (Some(offer), body),
-            None => (None, q.prompt(&chat.turns)?),
-        };
-        self.outcome = Ok(None);
         let stop = Arc::new(AtomicBool::new(false));
+        let lookup = if use_tools {
+            support::prepare(&mut q, &self.links)?
+        } else {
+            None
+        };
+        let (stage, reply) = if let Some(lookup) = lookup {
+            q.prompt(&[])?;
+            let exec = Execution::start(lookup.plan, &q.sources, &self.links)?;
+            (Stage::Calls(exec), Reply::Lookup(lookup.notes))
+        } else {
+            let history = q.history(chat);
+            let request = if use_tools {
+                Offer::build(&q, history, &self.links)?
+            } else {
+                None
+            };
+            let (offer, data) = match request {
+                Some((offer, body)) => (Some(offer), body),
+                None => (None, q.prompt(history)?),
+            };
+            (
+                Stage::generate(data, offer, stop.clone(), chat.engine.clone()),
+                Reply::Model,
+            )
+        };
         self.task = Some(Task {
             thread: self.desktop.current,
             question: q,
-            stage: Stage::generate(data, offer, stop.clone(), chat.engine.clone()),
+            stage,
             stop,
             report: None,
-            manual: false,
+            reply,
             group: self.journal.group(),
             origin: Origin::Relais,
         });
@@ -421,7 +451,7 @@ impl Assistant {
             stage: Stage::Calls(exec),
             stop: Arc::default(),
             report: None,
-            manual: true,
+            reply: Reply::Manual,
             group: self.journal.group(),
             origin: self.origin,
         });
@@ -569,7 +599,7 @@ mod tests {
             stop: Arc::default(),
             stage: Stage::Model(recv, Some(offered), None),
             report: None,
-            manual: false,
+            reply: Reply::Model,
             group: core.journal.group(),
             origin: Origin::Relais,
         });

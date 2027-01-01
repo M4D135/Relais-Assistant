@@ -32,7 +32,7 @@ pub fn serve(app: &str) {
         return;
     }
     let revision = 1;
-    let source = Source {
+    let mut source = Source {
         app: app.into(),
         reference: "Note-7".into(),
         title: "Plan de renouvellement".into(),
@@ -40,7 +40,24 @@ pub fn serve(app: &str) {
         revision,
         draft: true,
     };
-    let commands = if app == "Exemple" {
+    if matches!(app, "wapt" | "glpi-pilot") {
+        source.reference = "Simulation".into();
+        source.title = "Données fictives".into();
+        source.excerpt = "Sélection de test en lecture seule.".into();
+        source.draft = false;
+    }
+    let commands = if app == "wapt" {
+        json!([
+            {"name":"inventory.count","description":"Compter les postes fictifs","effect":"read","params":{}},
+            {"name":"inventory.summary","description":"Résumer le parc fictif","effect":"read","params":{}},
+            {"name":"workspace.sections","description":"Lister les rubriques fictives","effect":"read","params":{}}
+        ])
+    } else if app == "glpi-pilot" {
+        json!([
+            {"name":"inventory.count","description":"Compter les lignes sélectionnées","effect":"read","params":{}},
+            {"name":"tickets.search","description":"Rechercher un numéro ou un titre autorisé","effect":"read","params":{"query":"text"}}
+        ])
+    } else if app == "Exemple" {
         json!([
             {"name":"inventory.count","description":"Compter les appareils fictifs","effect":"read","params":{}},
             {"name":"inventory.summary","description":"Résumer le parc fictif","effect":"read","params":{}},
@@ -96,6 +113,22 @@ pub fn serve(app: &str) {
                 }
                 last = call.id;
                 let value = match call.name.as_str() {
+                    "inventory.count" if app == "wapt" => json!(4),
+                    "inventory.count" if app == "glpi-pilot" => json!(18),
+                    "inventory.summary" if app == "wapt" => {
+                        json!({"total":4,"ok":1,"upgrade":1,"error":1,"other":1})
+                    }
+                    "tickets.search" if app == "glpi-pilot" => {
+                        let query = call.args["query"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_lowercase();
+                        if query == "7" || "panne d’impression".contains(&query) {
+                            json!([{"id":7,"title":"Panne d’impression"}])
+                        } else {
+                            json!([])
+                        }
+                    }
                     "inventory.count" => json!({"count":3}),
                     "inventory.summary" => json!({"total":3,"available":2}),
                     "tickets.search" if call.args["query"] == "impression" => {
@@ -115,7 +148,8 @@ pub fn serve(app: &str) {
                 }
             }
             Request::Draft(r) => {
-                let accepted = r.v == 1
+                let accepted = source.draft
+                    && r.v == 1
                     && r.op == "prepare_draft"
                     && r.id > last
                     && r.revision == revision

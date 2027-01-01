@@ -112,13 +112,26 @@ impl Offer {
             .map(str::to_owned)
             .collect();
         let mut groups = Vec::new();
+        let support = q
+            .sources
+            .iter()
+            .any(|s| crate::support::product(&s.app).is_some());
+        if support
+            && q.sources
+                .iter()
+                .any(|s| crate::support::product(&s.app).is_none())
+        {
+            return Err(INVALID);
+        }
         for link in links.iter().filter(|l| q.sources.contains(&l.source)) {
             let mut ranked = Vec::new();
-            for c in link
-                .catalog
-                .commands(now())
-                .filter(|c| c.effect != Effect::Unavailable)
-            {
+            for c in link.catalog.commands(now()).filter(|c| {
+                if support {
+                    c.effect == Effect::Read
+                } else {
+                    c.effect != Effect::Unavailable
+                }
+            }) {
                 let text = format!("{} {}", c.name, c.description).to_lowercase();
                 let score = keywords.iter().filter(|w| text.contains(*w)).count();
                 ranked.push((std::cmp::Reverse(score), c));

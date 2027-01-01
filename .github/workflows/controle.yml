@@ -33,5 +33,7 @@ jobs:
             target/debug/relais-assistant.exe
             target/debug/examples/exemple.exe
             target/debug/examples/atelier.exe
+            target/debug/examples/simulation-glpi-pilot.exe
+            target/debug/examples/simulation-wapt.exe
           if-no-files-found: error
           retention-days: 3

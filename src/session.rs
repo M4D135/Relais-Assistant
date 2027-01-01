@@ -24,6 +24,13 @@ pub struct Exchange {
     pub report: Option<String>,
 }
 impl Question {
+    pub(crate) fn history<'a>(&self, chat: &'a Conversation) -> &'a [Exchange] {
+        if self.sources == chat.sources {
+            &chat.turns
+        } else {
+            &[]
+        }
+    }
     pub fn prompt(&self, history: &[Exchange]) -> Result<Vec<u8>> {
         self.with_data(history, "", &())
     }
